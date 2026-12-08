@@ -99,6 +99,8 @@
 .hcd-surface .workspace.semantic-workspace .revision-detail span { color:var(--accent)!important; }
 .hcd-surface .workspace.semantic-workspace .editor-statusbar { flex:none; min-height:34px; display:flex; align-items:center; background:var(--canvas); border:0; color:var(--muted); font-size:10px; padding:8px; }
 .hcd-surface .editor-statusbar>span { display:flex; align-items:center; gap:7px; }
+.hcd-surface .editor-statusbar .document-view-toggle { padding:2px 4px; border:0; border-radius:4px; background:transparent; color:inherit; font:inherit; cursor:pointer; }
+.hcd-surface .editor-statusbar .document-view-toggle:hover,.hcd-surface .editor-statusbar .document-view-toggle:focus-visible { background:var(--accent-soft); color:var(--ink); }
 .hcd-surface .status-dot { display:inline-block; width:5px; height:5px; flex:none; border-radius:50%; background:var(--accent); }
 .hcd-surface .document-search { background:var(--surface); border-radius:16px; margin-bottom:12px; border:0; }
 .hcd-surface .floating-settings { background:var(--surface); border-radius:12px; color:var(--accent)!important; }

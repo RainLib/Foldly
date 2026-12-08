@@ -3046,9 +3046,23 @@ test('Word keeps default body size, title size, mixed run formatting and section
   await active.getByRole('combobox', { name: '字体', exact: true }).selectOption('Arial')
   await active.getByRole('combobox', { name: '字号', exact: true }).selectOption('18')
   await active.getByLabel('文字颜色', { exact: true }).fill('#24638a')
-  await active.getByRole('button', { name: '保存点', exact: true }).click()
 
   const headers = { Authorization: `Bearer ${token(id, 'typography-qa')}` }
+  const savedRevision = async () => (await (await fetch(`${apiUrl}/v1/documents/${id}`, { headers })).json()).revision
+  const beforePreview = await savedRevision()
+  await active.getByRole('button', { name: '视图', exact: true }).click()
+  await active.getByRole('combobox', { name: '文档视图', exact: true }).selectOption('pages')
+  const draftPreview = active.locator('.word-page-preview iframe').contentFrame()
+  await expect(draftPreview.locator('h2').filter({ hasText: 'LANDSCAPE START' })).toBeVisible()
+  await expect(draftPreview.locator('body')).toHaveAttribute('data-hcd-page-count', /^(?:[2-9]|[1-9]\d+)$/)
+  await expect(body).toBeHidden()
+  expect(await savedRevision()).toBe(beforePreview)
+  await active.locator('.editor-statusbar').getByRole('button', { name: '分页预览 · 连续编辑' }).click()
+  await expect(body).toHaveAttribute('contenteditable', 'true')
+  await expect(body.locator('h2')).toHaveText('LANDSCAPE START')
+  await expect(active.locator('.word-page-preview')).toHaveCount(0)
+  await active.getByRole('button', { name: '保存点', exact: true }).click()
+
   await expect.poll(async () => {
     const projection = await (await fetch(`${apiUrl}/v1/documents/${id}/editor`, { headers })).json()
     return projection.blocks.flatMap((block: {content: {inlines: Array<{text:string}>}}) => block.content.inlines)

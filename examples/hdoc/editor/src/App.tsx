@@ -384,6 +384,7 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
   const { focused, setFocused, wrapText, setWrapText, selectedRevision, setSelectedRevision, comparing, setComparing, rightPanel, setRightPanel, activeTab, setActiveTab } = useDocumentViewState()
   const [editorSynced, setEditorSynced] = useState(false)
   const [editorReady, setEditorReady] = useState(false)
+  const [wordPages, setWordPages] = useState(false)
   const [tableTextFocused, setTableTextFocused] = useState(false)
   const [tableBusy, setTableBusy] = useState(false)
   const [wordPicture, setWordPicture] = useState<WordPictureTarget | null>(null)
@@ -475,8 +476,12 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
     localEdits.current++
     setStatus('已恢复本地草稿')
   })
-  const readOnly = session.scope === 'read' || !editorSynced || !draftProtection.ready || epochDraft !== null || tableBusy
-  const wordPreview = session.format === 'docx' && session.scope === 'read' && editorReady
+  const editingBlocked = session.scope === 'read' || !editorSynced || !draftProtection.ready || epochDraft !== null || tableBusy
+  const hasWordViews = session.format === 'docx' && session.scope === 'write' && !historyActive
+  const canChangeWordView = hasWordViews && editorReady && revision !== null && !tableBusy
+  const wordPreview = session.format === 'docx' && editorReady && revision !== null && !historyActive
+    && (session.scope === 'read' || wordPages)
+  const readOnly = editingBlocked || wordPreview
   const editor = useEditor({
     extensions: [...schemaExtensions.map(extension => extension.name === 'hcdOpaque' ? opaquePreviewExtension(session, locale, resources, pendingCell, session.format === 'docx' ? setWordPicture : undefined) : extension), wordOfficeExtension, Selection.configure({ className: 'hcd-inactive-selection' }), wordPresentation, boundedCollaboration({ can: direction => historyBridge.current.can(direction), travel: direction => historyBridge.current.travel(direction), edited: () => historyBridge.current.edited() }).configure({ document: ydoc }),
       CollaborationCaret.configure({ provider, user: localUser, render: user => {
@@ -1327,7 +1332,7 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
           if (session.integratedToolbar && !layout.showToolbar) setLayoutOption('showToolbar', true)
           if (tab === 'revisions') showRightPanel('revisions')
           if (tab === 'review') setRightPanel('word-review')
-        }} expanded={layout.showToolbar} onToggle={() => setLayoutOption('showToolbar', !layout.showToolbar)} readOnly={readOnly || historyActive} format={session.format} />}
+        }} expanded={layout.showToolbar} onToggle={() => setLayoutOption('showToolbar', !layout.showToolbar)} readOnly={editingBlocked || historyActive} format={session.format} />}
     {layout.showToolbar && !focused && (session.scope === 'write' && !epochDraft && !historyActive || session.integratedToolbar && activeTab === 'view') && <DocumentRibbon key={activeTab} adaptive={!!session.integratedToolbar} label={localizeSource(locale, "编辑工具栏")}>
       {!['txt', 'docx'].includes(session.format) && activeTab === 'home' && <><div className="tool-group"><button onClick={() => editor?.commands.undo()} disabled={readOnly || !editor?.can().undo()}><LocalText source={"↶ 撤销"} /></button><button onClick={() => editor?.commands.redo()} disabled={readOnly || !editor?.can().redo()}><LocalText source={"↷ 重做"} /></button></div><div className="tool-group"><button onClick={() => editor?.chain().focus().setParagraph().run()} disabled={readOnly || tableTextFocused}><LocalText source={"正文"} /></button><button onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()} disabled={readOnly || tableTextFocused}><LocalText source={"标题"} /></button></div><div className="tool-group"><button onClick={() => editor?.chain().focus().toggleBold().run()} disabled={readOnly || tableTextFocused}><LocalText source={"𝐁 加粗"} /></button><button onClick={() => editor?.chain().focus().toggleItalic().run()} disabled={readOnly || tableTextFocused}><LocalText source={"𝑰 斜体"} /></button><button onClick={openLink} disabled={readOnly || tableTextFocused}><LocalText source={"链接"} /></button></div><div className="tool-group"><button onClick={() => editor?.chain().focus().toggleBulletList().run()} disabled={readOnly || tableTextFocused}><LocalText source={"项目符号"} /></button><button onClick={() => editor?.chain().focus().toggleOrderedList().run()} disabled={readOnly || tableTextFocused}><LocalText source={"编号"} /></button></div></>}
       {session.format === 'docx' && activeTab === 'home' && <>
@@ -1339,7 +1344,18 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
       {!['txt', 'md'].includes(session.format) && activeTab === 'home' && <RibbonGroup label="主题字体" priority={3}><BlockFontPicker editor={editor} faces={themeFaces} disabled={readOnly || tableTextFocused || historical !== null} /></RibbonGroup>}
       {session.format !== 'txt' && (activeTab === 'home' || activeTab === 'layout') && <div className="tool-group"><button onClick={() => moveBlock(-1)} disabled={readOnly || tableTextFocused}><LocalText source={"段落上移"} /></button><button onClick={() => moveBlock(1)} disabled={readOnly || tableTextFocused}><LocalText source={"段落下移"} /></button></div>}
       {session.format !== 'txt' && activeTab === 'insert' && <><div className="tool-group"><button disabled={readOnly || !editor?.can().undo()} onClick={() => editor?.commands.undo()}><LocalText source="↶ 撤销" /></button><button disabled={readOnly || !editor?.can().redo()} onClick={() => editor?.commands.redo()}><LocalText source="↷ 重做" /></button></div><div className="tool-group"><button onClick={insertEmptyParagraph} disabled={readOnly}><LocalText source={"＋ 新增段落"} /></button><InsertTable disabled={readOnly} onPrepare={() => { insertionBlock.current = selectedBlock() }} onInsert={(rows, columns) => void mutateTable({ rows, columns })} /><button onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()} disabled={readOnly || tableTextFocused}><LocalText source={"插入标题"} /></button><button onClick={() => editor?.chain().focus().toggleBulletList().run()} disabled={readOnly || tableTextFocused}><LocalText source={"插入列表"} /></button></div><div className="tool-group"><button onClick={openLink} disabled={readOnly || tableTextFocused}><LocalText source={"插入链接"} /></button><button onClick={deleteCurrentBlock} disabled={readOnly || tableTextFocused}><LocalText source={"删除段落"} /></button></div></>}
-      {activeTab === 'view' && <><label className="mode"><input className="left-sidebar-toggle" type="checkbox" checked={layout.showOutline} onChange={event => setLayoutOption('showOutline', event.target.checked)} /><LocalText source={"显示大纲"} /></label><button className="right-sidebar-toggle" aria-pressed={rightPanel==='settings'} onClick={() => rightPanel==='settings' ? setRightPanel(null) : showRightPanel('settings')}><LocalText source={"界面设置"} /></button></>}
+      {activeTab === 'view' && <>
+        {hasWordViews && <label className="document-view-picker">
+          <LocalText source="文档视图" />
+          <select value={wordPages ? 'pages' : 'continuous'} disabled={!canChangeWordView}
+            onChange={event => setWordPages(event.target.value === 'pages')}>
+            <option value="continuous">{localizeSource(locale, '连续编辑')}</option>
+            <option value="pages">{localizeSource(locale, '分页预览（只读）')}</option>
+          </select>
+        </label>}
+        <label className="mode"><input className="left-sidebar-toggle" type="checkbox" checked={layout.showOutline} onChange={event => setLayoutOption('showOutline', event.target.checked)} /><LocalText source={"显示大纲"} /></label>
+        <button className="right-sidebar-toggle" aria-pressed={rightPanel==='settings'} onClick={() => rightPanel==='settings' ? setRightPanel(null) : showRightPanel('settings')}><LocalText source={"界面设置"} /></button>
+      </>}
       {session.format === 'docx' && ['layout', 'references'].includes(activeTab) && <RibbonGroup label={activeTab === 'layout' ? '页面设置' : '目录与脚注'} priority={0}><OfficeFeatureTools session={session} mode={activeTab === 'layout' ? 'layout' : 'references'} disabled={readOnly || historyActive} beforeEdit={save} afterEdit={setRevision} editor={editor}/></RibbonGroup>}
       {activeTab === 'layout' && session.format === 'docx' && <RibbonGroup label="段落布局" priority={0}><WordFormatTools section="paragraph" editor={editor} readOnly={readOnly || tableTextFocused || historyActive}/></RibbonGroup>}
       {activeTab === 'references' && <RibbonGroup label="链接与跨文件引用" priority={0}>
@@ -1352,8 +1368,8 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
       {session.format === 'txt' && <div className="tool-group"><button disabled={readOnly || !editor?.can().undo()} onClick={() => editor?.commands.undo()}><LocalText source="↶ 撤销" /></button><button disabled={readOnly || !editor?.can().redo()} onClick={() => editor?.commands.redo()}><LocalText source="↷ 重做" /></button><button aria-pressed={wrapText} onClick={() => setWrapText(value => !value)}><LocalText source="自动换行" /></button><span className="ribbon-note"><LocalText source="纯文本 · 等宽显示" /></span></div>}
       {activeTab !== 'revisions' && session.scope === 'write' && !historyActive && <button className="primary save-trigger" onClick={() => void save()} disabled={readOnly}><LocalText source={"保存点"} /></button>}
     </DocumentRibbon>}
-      <CanvasViewport hidden={historyActive} scrollStateKey={documentViewReady ? tabStateKey(session, 'document-scroll') : null}>
-      <div className="word-document-layout" data-review-open={marginReview}><div className="word-document-page"><main hidden={wordPreview && revision !== null} className={`document ${session.format === 'txt' && !wrapText ? 'text-no-wrap' : ''}`} onClickCapture={event => {
+      <CanvasViewport hidden={historyActive} scrollStateKey={documentViewReady ? tabStateKey(session, hasWordViews && wordPreview ? 'word-pages-scroll' : 'document-scroll') : null}>
+      <div className="word-document-layout" data-review-open={marginReview}><div className="word-document-page"><main hidden={wordPreview} className={`document ${session.format === 'txt' && !wrapText ? 'text-no-wrap' : ''}`} onClickCapture={event => {
         const link = (event.target instanceof HTMLElement ? event.target.closest('a') : null)?.getAttribute('href')
         if (!link || !decodeTransferLink(link) || !transfers) return
         event.preventDefault(); event.stopPropagation()
@@ -1399,7 +1415,10 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
         {historyActive && <button className="return-current" onClick={returnToCurrent}><LocalText source="返回当前" /></button>}
         </section>}</WorkspacePanel>}
     </div>
-    <EditorStatusbar mode={localizeSource(locale, session.format === 'docx' && readOnly && !historyActive ? "分页预览" : "连续视图")} format={session.format} revision={selectedRevision ?? revision} readOnly={readOnly || historyActive} status={historyActive ? '历史只读' : status} draftProtection={session.scope === 'write' ? draftProtection.state.document === ydoc ? draftProtection.state.status : 'loading' : undefined} />
+    <EditorStatusbar mode={wordPreview ? '分页预览' : '连续视图'} format={session.format} revision={selectedRevision ?? revision}
+      readOnly={readOnly || historyActive} status={historyActive ? '历史只读' : status}
+      modeToggle={canChangeWordView ? { nextMode: wordPreview ? '连续编辑' : '分页预览', toggle: () => setWordPages(value => !value) } : undefined}
+      draftProtection={session.scope === 'write' ? draftProtection.state.document === ydoc ? draftProtection.state.status : 'loading' : undefined} />
     {menu && <ContextMenu title="文档选区" x={menu.x} y={menu.y} actions={menu.section ? [explainOnCanvas] : actions} onClose={() => setMenu(null)} />}
     {command && <CommandMenu x={command.x} y={command.y} actions={commandActions} onClose={() => { setCommand(null); editor?.commands.focus() }} />}
     {linkOpen && <div className="hcd-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setLinkOpen(false) }}><div className="hcd-dialog" role="dialog" aria-modal="true" aria-label={localizeSource(locale, "设置链接")}><h2><LocalText source={"设置链接"} /></h2><label><LocalText source={"链接地址"} /><input autoFocus type="url" value={linkHref} onChange={event => setLinkHref(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') applyLink(); if (event.key === 'Escape') setLinkOpen(false) }} placeholder="https://example.com" /></label><div className="hcd-dialog-actions"><button onClick={() => setLinkOpen(false)}><LocalText source={"取消"} /></button><button className="primary" onClick={applyLink}><LocalText source={"应用链接"} /></button></div></div></div>}
