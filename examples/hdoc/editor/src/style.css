@@ -183,6 +183,9 @@
 .hcd-surface .fixed-workspace .pdf-text-delete,.hcd-surface .fixed-workspace .pptx-shape-delete{right:-8px;top:-21px;border-color:#c43138!important;color:#c43138!important;cursor:pointer;font-size:17px}
 .hcd-surface .fixed-workspace .fixed-placement-layer{position:absolute;inset:0;width:100%;height:100%;padding:0;border:0;background:rgba(23,105,232,.04);pointer-events:auto;cursor:crosshair;z-index:3}
 .hcd-surface .fixed-workspace .fixed-placement-layer:hover{outline:2px dashed #1769e8;outline-offset:-2px}
+.hcd-surface .fixed-workspace .pptx-text-placement{background:transparent;touch-action:none;user-select:none}
+.hcd-surface .fixed-workspace .pptx-text-placement:hover:not(:focus-visible){outline:none}
+.hcd-surface .fixed-workspace .pptx-placement-preview{position:absolute;box-sizing:border-box;border:2px dashed #1769e8;background:#1769e81a;pointer-events:none}
 .hcd-surface .fixed-workspace .fixed-inline-editor{position:absolute;z-index:4;min-width:48px;max-width:100%;background:#fff;outline:2px solid #1769e8;box-shadow:0 2px 12px #21477a25;pointer-events:auto;white-space:nowrap}
 .hcd-surface .fixed-workspace .fixed-inline-editor .fixed-tiptap-text{min-height:inherit;outline:0;margin:0;padding:0 2px;font:inherit;line-height:inherit;color:inherit;white-space:nowrap;overflow:hidden}
 .hcd-surface .fixed-workspace .fixed-inline-editor .fixed-tiptap-text p{margin:0;white-space:nowrap}

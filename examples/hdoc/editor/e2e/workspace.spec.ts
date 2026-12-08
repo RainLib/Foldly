@@ -136,6 +136,7 @@ test.beforeAll(async () => {
     'grid-draft-reopen':'xlsx-generated', 'grid-draft-cell':'xlsx-generated', 'grid-draft-stale':'xlsx-generated',
     'ppt-panels':'examples/ppt/textboxes/textboxes-basic.pptx',
     'ppt-ribbon':'examples/ppt/textboxes/textboxes-basic.pptx',
+    'ppt-drag-textbox':'examples/ppt/textboxes/textboxes-basic.pptx',
     'ppt-properties':'examples/ppt/textboxes/textboxes-basic.pptx',
     'ppt-panels-read':'examples/ppt/textboxes/textboxes-basic.pptx',
     'fixed-history-errors':'examples/ppt/textboxes/textboxes-basic.pptx',
@@ -2759,6 +2760,78 @@ for (const format of ['pdf', 'pptx']) test(`fixed input journal restores a new $
   await expect(reopened.locator('.fixed-pages iframe').first()).toBeVisible()
   await expect(reopened.getByLabel('保留的未提交输入', { exact: true })).toHaveCount(0)
   expect((await (await request.get(`${apiUrl}/v1/documents/${id}`, { headers })).json()).revision).toBe(0)
+})
+
+test('PowerPoint draws a text box on the target slide and exports the dragged geometry', async ({ page, request }, info) => {
+  const id = 'ppt-drag-textbox', text = 'DRAGGED_BOX_NATIVE_7429'
+  await open(page, id)
+  const active = page.locator('.document-tab-panel:not([hidden])')
+  const slide = active.locator('.pptx-pages .fixed-page').nth(1)
+  const headers = { Authorization: `Bearer ${token(id, 'placement-qa')}` }
+  const revision = async () => (await (await request.get(`${apiUrl}/v1/documents/${id}`, { headers })).json()).revision
+  await active.getByRole('button', { name: '缩小文档', exact: true }).click()
+  await active.getByRole('button', { name: '缩小文档', exact: true }).click()
+  await active.getByRole('button', { name: '插入', exact: true }).click()
+  await active.getByRole('button', { name: '新增文字框', exact: true }).click({ timeout: 10_000 })
+  const placement = slide.locator('.fixed-placement-layer')
+  await placement.scrollIntoViewIfNeeded()
+  let bounds = (await placement.boundingBox())!
+  await page.mouse.move(bounds.x + bounds.width * .2, bounds.y + bounds.height * .2)
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + bounds.width * .35, bounds.y + bounds.height * .35, { steps: 4 })
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(active.locator('.fixed-placement-layer')).toHaveCount(0, { timeout: 2_000 })
+  expect(await revision()).toBe(0)
+
+  await active.getByRole('button', { name: '新增文字框', exact: true }).click({ timeout: 10_000 })
+  await placement.scrollIntoViewIfNeeded()
+  bounds = (await placement.boundingBox())!
+  await page.mouse.move(bounds.x + bounds.width * .74, bounds.y + bounds.height * .68)
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + bounds.width * .18, bounds.y + bounds.height * .25, { steps: 10 })
+  const preview = slide.locator('.pptx-placement-preview')
+  await expect(preview).toBeVisible({ timeout: 2_000 })
+  const drawn = (await preview.boundingBox())!
+  expect((drawn.x - bounds.x) / bounds.width).toBeCloseTo(.18, 2)
+  expect(drawn.width / bounds.width).toBeCloseTo(.56, 2)
+  expect(drawn.height / bounds.height).toBeCloseTo(.43, 2)
+  await page.mouse.up()
+  const frame = slide.locator('iframe').contentFrame()
+  const input = frame.getByRole('textbox', { name: '编辑文字', exact: true })
+  await expect(input).toBeFocused()
+  await input.fill(text)
+  expect(await revision()).toBe(0)
+  await input.press('ControlOrMeta+Enter')
+  await expect.poll(revision).toBe(1)
+  const shape = () => frame.locator('.hcd-slide-shape').filter({ hasText: text })
+  const readGeometry = () => shape().evaluate(element => ['x', 'y', 'width', 'height'].map(name =>
+    Number(element.getAttribute('data-hcd-' + name + '-emu'))))
+  await expect(shape()).toBeVisible()
+  const geometry = await readGeometry()
+  const extent = await frame.locator('.hcd-slide').evaluate(element =>
+    [Number(element.getAttribute('data-hcd-width-emu')), Number(element.getAttribute('data-hcd-height-emu'))])
+  geometry.forEach((value, index) => expect(value / extent[index % 2]).toBeCloseTo([.18, .25, .56, .43][index], 2))
+  await page.reload()
+  await expect(shape()).toBeVisible()
+  expect(await readGeometry()).toEqual(geometry)
+  const output = await request.get(`${apiUrl}/v1/documents/${id}/export/pptx?source=true&revision=1`, { headers })
+  expect(output.ok(), output.ok() ? undefined : await output.text()).toBe(true)
+  const file = info.outputPath('dragged-textbox.pptx')
+  writeFileSync(file, await output.body())
+  const native = spawnSync('python3', ['-c', `
+import json, sys, zipfile, xml.etree.ElementTree as ET
+ns = {'p': 'http://schemas.openxmlformats.org/presentationml/2006/main', 'a': 'http://schemas.openxmlformats.org/drawingml/2006/main'}
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    slide = ET.fromstring(archive.read('ppt/slides/slide2.xml'))
+    shape, = [item for item in slide.findall('.//p:sp', ns)
+              if any(node.text == sys.argv[2] for node in item.findall('.//a:t', ns))]
+    offset = shape.find('p:spPr/a:xfrm/a:off', ns)
+    size = shape.find('p:spPr/a:xfrm/a:ext', ns)
+    print(json.dumps([int(offset.get('x')), int(offset.get('y')), int(size.get('cx')), int(size.get('cy'))]))
+`, file, text], { encoding: 'utf8' })
+  expect(native.status, native.stderr).toBe(0)
+  expect(JSON.parse(native.stdout)).toEqual(geometry)
 })
 
 test('fixed input journal failures warn before close and keep entered text editable', async ({page}) => {

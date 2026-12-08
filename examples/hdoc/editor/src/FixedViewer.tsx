@@ -12,6 +12,7 @@ import { CanvasViewport, useCanvasZoom } from './CanvasZoom.tsx'
 import type { PagePreview } from './PageThumbnail.tsx'
 import { SlideNavigator, type NavigationPage } from './SlideNavigator.tsx'
 import { PptxProperties } from './PptxProperties.tsx'
+import { PptxTextPlacement } from './PptxTextPlacement'
 import { groupedTextBounds, keepNativeGroupTextSize, PptxArrange, PptxInsertShape, PptxObjectLayer, readPptxObjects, type PptxMove, type PptxObject, type PptxPreset } from './PptxObjects'
 import { PptxAnimations } from './PptxAnimations'
 import { PptxMaster, type PptxSlideDesign } from './PptxMaster'
@@ -127,7 +128,7 @@ function pdfGeometry(element: Element | null): PdfGeometry | undefined {
 type Selection = { node: TextNode; page: number }
 type NewTextBox = (
   | { format: 'pdf'; page: number; xPt: number; yPt: number; widthPt: number; heightPt: number; fontSizePt: number }
-  | { format: 'pptx'; chunkId: string; slidePart: string; xEmu: number; yEmu: number; widthEmu: number; heightEmu: number; fontSizePt: number }
+  | ({ format: 'pptx'; chunkId: string; slidePart: string; fontSizePt: number } & PptxGeometry)
 ) & { sequence: number; left: string; top: string; width: string; height: string }
 type FixedInput = { schemaVersion: 'hcd-fixed-input/1'; format: string; baseRevision: number; text: string } & (
   | { kind: 'text'; page: number; nodeId: string; nodeHash: string; originalText: string }
@@ -591,6 +592,11 @@ export function FixedViewer({ session, onClose, embedded }: { session: Session; 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!pagesRef.current?.getClientRects().length || pagesRef.current.closest(".document-tab-panel[hidden]")) return
+      if (event.key === 'Escape' && session.format === 'pptx' && placingText) {
+        event.preventDefault()
+        setPlacingText(false)
+        return
+      }
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return
       if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]')) return
       const key = event.key.toLowerCase()
@@ -1594,7 +1600,8 @@ export function FixedViewer({ session, onClose, embedded }: { session: Session; 
       </div>{session.format==='pptx' && <div className="tool-group slide-command-group" role="group" aria-label={localizeSource(locale,'内容版式')}>
         <button disabled={slideBusy} onClick={()=>void insertSlideLayout(false)}><LayoutTemplate/><LocalText source="标题与正文"/></button>
         <button disabled={slideBusy} onClick={()=>void insertSlideLayout(true)}><Columns2/><LocalText source="双栏内容"/></button>
-      </div>}{(placingText || session.format==='pdf') && <span className="ribbon-note"><LocalText source={placingText?'点击页面空白处放置文字框':'新增文字框保留页面布局'}/></span>}</>}
+      </div>}{(placingText || session.format==='pdf') && <span className="ribbon-note"><LocalText source={session.format === 'pptx'
+        ? '在幻灯片上拖动绘制文字框' : placingText ? '点击页面空白处放置文字框' : '新增文字框保留页面布局'} /></span>}</>}
       {activeTab === 'transition' && session.format === 'pptx' && <RibbonGroup label="切换到此幻灯片" priority={0}><OfficeFeatureTools session={session} mode="transition" disabled={readOnly || historical || saving || historyBusy || !currentSlide} chunkId={currentSlide?.chunkId} beforeEdit={saveBeforeExport} afterEdit={revision => { recordEdit(revision, '设置幻灯片转场'); setManifest(previous => previous && ({ ...previous, revision })); collaboration.announceRevision(revision) }}/></RibbonGroup>}
       {activeTab === 'animation' && session.format === 'pptx' && <div className="tool-group">
         <button disabled={slideBusy} onClick={() => void openSlideAnimations()}><Sparkles size={16} /><LocalText source="编辑本页动画" /></button>
@@ -2074,23 +2081,14 @@ function LazyChunk({ notePanel = false, onNodesReady, onObjectsReady, onObjectPi
       }
     })
   }
-  function place(event: MouseEvent<HTMLButtonElement>) {
+  function placePptx(geometry: PptxGeometry) {
+    onPlace({ format: 'pptx', sequence: descriptor.sequence, chunkId: descriptor.chunkId, slidePart,
+      ...geometry, fontSizePt: 18,
+      left: emuToPx(geometry.xEmu), top: emuToPx(geometry.yEmu),
+      width: emuToPx(geometry.widthEmu), height: emuToPx(geometry.heightEmu) })
+  }
+  function placePdf(event: MouseEvent<HTMLButtonElement>) {
     const pageWidthPt = Number.parseFloat(canvasWidth)
-    if (session.format === 'pptx') {
-      if (!slidePart || !slideWidthEmu || !slideHeightEmu || !pageWidthPt) return
-      const rect = event.currentTarget.getBoundingClientRect()
-      const scale = slideWidthEmu / pageWidthPt
-      const pointerScale = pageWidthPt / rect.width
-      const x = Math.min(Math.max(0, (event.clientX - rect.left) * pointerScale), pageWidthPt - 80)
-      const y = Math.min(Math.max(0, (event.clientY - rect.top) * pointerScale), slideHeightEmu / scale - 30)
-      const width = Math.min(260, pageWidthPt - x)
-      const height = Math.min(42, slideHeightEmu / scale - y)
-      onPlace({ format: 'pptx', sequence: descriptor.sequence, chunkId: descriptor.chunkId, slidePart,
-        xEmu: Math.round(x * scale), yEmu: Math.round(y * scale),
-        widthEmu: Math.round(width * scale), heightEmu: Math.round(height * scale), fontSizePt: 18,
-        left: `${x}px`, top: `${y}px`, width: `${width}px`, height: `${height}px` })
-      return
-    }
     if (!pageNumber || !pageWidthPt || !pageHeightPt) return
     const rect = event.currentTarget.getBoundingClientRect()
     const xPt = Math.min(Math.max(0, (event.clientX - rect.left) * pageWidthPt / rect.width), pageWidthPt - 60)
@@ -2189,7 +2187,11 @@ function LazyChunk({ notePanel = false, onNodesReady, onObjectsReady, onObjectPi
           <button className="pdf-text-delete" aria-label={localizeSource(locale, "删除 PDF 文字框")} title={localizeDynamic(locale, draft === selected.text ? '删除文字框，可从修订历史查看旧版' : '请先保存文字修改')} disabled={saving || draft !== selected.text} onClick={event => { event.stopPropagation(); onPdfDelete(selected) }}>×</button>
         </div>
       })()}
-      {placingText && primaryPage && <button className="fixed-placement-layer" aria-label={`在第 ${session.format === 'pdf' ? pageNumber : descriptor.sequence + 1} 页放置新文字框`} onClick={place} />}
+      {placingText && primaryPage && session.format === 'pptx' && !!slidePart && slideWidthEmu > 0 && slideHeightEmu > 0 &&
+        <PptxTextPlacement widthEmu={slideWidthEmu} heightEmu={slideHeightEmu}
+          label={localizeSource(locale, '在幻灯片上拖动绘制文字框')} onPlace={placePptx} />}
+      {placingText && primaryPage && session.format === 'pdf' &&
+        <button className="fixed-placement-layer" aria-label={localizeDynamic(locale, `在第 ${pageNumber} 页放置新文字框`)} onClick={placePdf} />}
     </div>}
     </div>
     </div>
