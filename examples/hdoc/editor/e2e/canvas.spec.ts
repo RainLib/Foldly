@@ -149,6 +149,100 @@ test('two browser canvases render free drawing, receive each other and retain co
   expect(errors).toEqual([]);await a.close();await b.close()
 })
 
+test('drawing again before the saved canvas snapshot arrives does not add the first stroke twice', async ({ page }) => {
+  await page.addInitScript(() => {
+    const fetchOriginal = window.fetch.bind(window)
+    window.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (!new URL(url, location.href).pathname.endsWith('/canvas/events')) return fetchOriginal(input, init)
+      // The stream connects, but the first commit notification does not arrive.
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: {"type":"hello"}\n\n'))
+        },
+      })
+      return Promise.resolve(new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } }))
+    }
+  })
+  const responses: number[] = []
+  let releaseSnapshot: (() => void) | undefined
+  await page.route('**/canvas/patch', async route => {
+    const response = await route.fetch()
+    responses.push(response.status())
+    await route.fulfill({ response })
+  })
+  await page.route('**/canvas', async route => {
+    if (responses.length === 1 && !releaseSnapshot) {
+      await new Promise<void>(resolve => { releaseSnapshot = resolve })
+    }
+    await route.continue()
+  })
+  try {
+    await open(page, 'slow-snapshot')
+    const before = await read()
+    const bounds = (await page.locator('.canvas-surface').boundingBox())!
+    await page.getByRole('button', { name: '画笔', exact: true }).click()
+    const draw = async (offset: number) => {
+      const x = bounds.x + 285, y = bounds.y + offset
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + 125, y + 40, { steps: 12 })
+      await page.mouse.up()
+    }
+    await draw(360)
+    await expect.poll(() => Boolean(releaseSnapshot)).toBe(true)
+    expect((await read()).revision).toBe(before.revision + 1)
+    await draw(570)
+    releaseSnapshot!()
+    await expect.poll(() => responses.length).toBe(2)
+    expect(responses).toEqual([200, 200])
+    await expect(page.locator('.canvas-workspace .status')).toContainText('已保存')
+    const current = await read()
+    const existing = new Set(before.scene.elements.map((element: { id: string }) => element.id))
+    const added = current.scene.elements.filter((element: { id: string }) => !existing.has(element.id))
+    expect(added.map((element: { type: string }) => element.type)).toEqual(['freedraw', 'freedraw'])
+    await page.reload()
+    await expect(page.locator('.canvas-workspace')).toHaveAttribute('data-canvas-revision', String(current.revision))
+  } finally {
+    releaseSnapshot?.()
+  }
+})
+
+test('restoring an older drawing draft keeps the saved object and commits its remaining additions', async ({ page }) => {
+  const user = 'older-drawing-draft'
+  await page.goto(uiUrl)
+  const before = await read()
+  const auth = await (await request('/auth', {}, user)).json()
+  const saved = before.scene.elements.find((element: { id: string }) => element.id === 'focus')
+  const remaining = { id: randomUUID(), type: 'rectangle', x: 830, y: 340, width: 160, height: 75 }
+  const flight = batch(before.revision, [
+    { op: 'element.add', element: { ...saved, version: 99, versionNonce: 192, updated: 1 } },
+    { op: 'element.add', element: remaining },
+  ])
+  const state = await page.evaluate(async ({ flight, service, userId, epoch, credential }) => {
+    const modulePath = '/src/canvas/CanvasConnection.ts'
+    const { CanvasConnection } = await import(modulePath)
+    const namespace = JSON.stringify(['canvas/1', service, location.origin, flight.documentId, userId])
+    const connection = new CanvasConnection(() => ({
+      token: credential, documentId: flight.documentId, format: 'excalidraw', scope: 'write', userId,
+    }), () => {}, () => {})
+    try {
+      await connection.start()
+      if (!connection.state.ready) throw new Error(connection.state.error)
+      await connection.recover({
+        id: crypto.randomUUID(), namespace, documentId: flight.documentId, epoch,
+        version: 1, updatedAt: Date.now(), content: JSON.stringify({ flight, pending: [] }),
+      })
+      return { status: connection.state.status, pending: connection.state.pending }
+    } finally { connection.dispose() }
+  }, { flight, service: auth.serviceId, userId: user, epoch: before.collaborationEpoch, credential: token(user) })
+  expect(state).toEqual({ status: '已保存', pending: false })
+  const current = await read()
+  expect(current.revision).toBe(before.revision + 1)
+  expect(current.scene.elements.find((element: { id: string }) => element.id === saved.id)).toEqual(saved)
+  expect(current.scene.elements.find((element: { id: string }) => element.id === remaining.id)).toMatchObject(remaining)
+})
+
 test('two live users and an AI edit the same board without overwriting independent changes',async({browser},info)=>{
   const first=await browser.newContext(),second=await browser.newContext()
   const alice=await first.newPage(),bob=await second.newPage()

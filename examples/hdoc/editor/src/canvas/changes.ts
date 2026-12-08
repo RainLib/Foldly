@@ -78,6 +78,24 @@ export function withoutSpecMeasurements(ops: Operation[], scene: CanvasScene): O
   return repaired ? result : null
 }
 
+/** Drop additions that an older client queued again after the first save.
+ * Match the entire object, apart from revision metadata, before dropping it. */
+export function withoutSavedAdds(ops: Operation[], scene: CanvasScene): Operation[] | null {
+  const existing = new Map(scene.elements.map(element => [element.id, element]))
+  const content = (element: CanvasElement) => JSON.stringify(
+    Object.fromEntries(Object.entries(element).filter(([key]) => !transient.has(key))),
+    (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)))
+      : value,
+  )
+  const remaining = ops.filter(operation => {
+    if (operation.op !== 'element.add') return true
+    const saved = existing.get(operation.element.id)
+    return !saved || saved.isDeleted || content(saved) !== content(operation.element)
+  })
+  return remaining.length === ops.length ? null : remaining
+}
+
 export function applyOperations(scene: CanvasScene, operations: Operation[]): CanvasScene {
   if (!operations.length) return scene
   let elements = scene.elements.map(element => ({ ...element }))

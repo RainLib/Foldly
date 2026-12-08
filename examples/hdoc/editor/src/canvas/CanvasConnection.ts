@@ -1,6 +1,6 @@
 import { api, ApiResponseError, type Session } from '../api.ts'
 import { InputDraftJournal, readInputDrafts, discardInputDraft, type InputDraft } from '../inputDraftJournal.ts'
-import { applyOperations, combineOperations, withoutSpecMeasurements } from './changes.ts'
+import { applyOperations, combineOperations, withoutSavedAdds, withoutSpecMeasurements } from './changes.ts'
 import { CANVAS_PROTOCOL, type Batch, type CanvasEvent, type CanvasScene, type Operation, type Snapshot } from './model.ts'
 import { receiveEvents } from './transport.ts'
 
@@ -22,7 +22,7 @@ export class CanvasConnection {
   private namespace = ''
   private pending: Operation[] = []
   private flight: Batch | null = null
-  private acknowledged = false
+  private committedRevision: number | null = null
   private sending: Promise<number> | null = null
   private lastPresence = 0
   private cursor: CanvasEvent['specCursor'] = null
@@ -47,8 +47,13 @@ export class CanvasConnection {
     if (!this.stopped) this.changed(this.state)
   }
   optimistic() {
-    const scene = this.state.snapshot?.scene
-    return scene ? applyOperations(applyOperations(scene, this.flight && !this.acknowledged ? this.flight.operations : []), this.pending) : null
+    const snapshot = this.state.snapshot
+    if (!snapshot) return null
+    // A successful POST can arrive before its scene. Keep displaying and
+    // diffing against the flight until the canvas includes the saved revision.
+    const awaitingScene = this.committedRevision === null || snapshot.revision < this.committedRevision
+    const scene = applyOperations(snapshot.scene, awaitingScene ? this.flight?.operations ?? [] : [])
+    return applyOperations(scene, this.pending)
   }
   async start() {
     try {
@@ -91,7 +96,7 @@ export class CanvasConnection {
           const elements = current.scene.elements.filter(element => !removed.has(element.id)).map(element => { const next = incoming.get(element.id); incoming.delete(element.id); return next || element })
           elements.push(...incoming.values())
           const scene: CanvasScene = { ...current.scene, elements, files: { ...current.scene.files, ...event.files }, appState: event.appState || current.scene.appState }
-          if (event.patchId === this.flight?.patchId) this.acknowledged = true
+          if (this.flight && event.patchId === this.flight.patchId) this.committedRevision = event.revision!
           this.state = { ...this.state, snapshot: { ...current, revision: event.revision!, scene } }
           this.notify({ scene: this.optimistic() })
           if (!event.rewriteOwner && !event.undoRevision) this.presence(event)
@@ -131,7 +136,7 @@ export class CanvasConnection {
     if (this.session().scope !== 'write' || !this.state.ready) throw new Error('画布暂不可编辑。')
     if (batch.documentId !== this.session().documentId || !batch.vacantRegions?.length || batch.operations.some(op => op.op !== 'element.add')) throw new Error('追加内容必须包含空位检查。')
     if (epoch !== this.state.snapshot?.collaborationEpoch) throw new Error('画布已恢复到其他版本，请重新排版。')
-    this.flight = batch; this.acknowledged = false
+    this.flight = batch; this.committedRevision = null
     this.protect()
     this.notify({ scene: this.optimistic(), status: '正在追加内容' })
     return this.flush()
@@ -145,7 +150,7 @@ export class CanvasConnection {
     if (!this.flight && !this.pending.length) return this.state.snapshot.revision
     if (!this.flight) {
       this.flight = { schemaVersion: CANVAS_PROTOCOL, documentId: this.session().documentId, patchId: crypto.randomUUID(), baseRevision: this.state.snapshot.revision, operations: this.pending }
-      this.pending = []; this.acknowledged = false
+      this.pending = []; this.committedRevision = null
     }
     const batch = this.flight
     const epoch = this.state.snapshot.collaborationEpoch
@@ -161,26 +166,32 @@ export class CanvasConnection {
       try {
         revision = await post(batch)
       } catch (error) {
-        if (!(error instanceof ApiResponseError && error.status === 412 && error.message.includes('field height changed'))) throw error
+        if (!(error instanceof ApiResponseError) || error.status !== 412) throw error
+        const repair = error.message.includes('field height changed') ? withoutSpecMeasurements
+          : error.message.includes('element ID already exists') && !batch.vacantRegions?.length ? withoutSavedAdds
+          : null
+        if (!repair) throw error
         await this.refresh()
         const snapshot = this.state.snapshot!
         if (this.paused || snapshot.collaborationEpoch !== epoch) throw error
-        const operations = withoutSpecMeasurements(batch.operations, snapshot.scene)
+        const operations = repair(batch.operations, snapshot.scene)
         if (!operations) throw error
         revision = snapshot.revision
         if (operations.length) {
           // The server atomically rejected the first payload. Journal the
           // replacement before sending it so retries retain receipt identity.
           this.flight = { ...batch, operations, patchId: crypto.randomUUID() }
+          this.committedRevision = null
           this.protect()
           await this.journal?.flush()
           revision = await post(this.flight)
         }
       }
-      // Stop overlaying the batch before reading its authoritative result.
-      this.acknowledged = true
+      this.committedRevision = revision
       await this.refresh()
-      this.flight = null; this.acknowledged = false
+      if (this.paused || this.state.snapshot?.collaborationEpoch !== epoch) throw new Error(this.state.error || '画布已恢复到其他版本。')
+      if (this.state.snapshot.revision < revision) throw new Error('未收到已提交的画布版本，请重试保存。')
+      this.flight = null; this.committedRevision = null
       this.protect(); await this.journal?.flush()
       this.notify({ scene: this.optimistic(), status: this.pending.length ? '有未保存修改' : '已保存' })
       return revision
@@ -191,7 +202,7 @@ export class CanvasConnection {
   async retry() { this.paused = false; return this.flush() }
   async discard() {
     if (this.sending) throw new Error('请等待正在提交的修改')
-    this.pending = []; this.flight = null; this.acknowledged = false; this.paused = false
+    this.pending = []; this.flight = null; this.committedRevision = null; this.paused = false
     this.protect(); await this.journal?.flush(); await this.refresh()
     this.notify({ error: '', status: '已保存' })
   }
@@ -201,7 +212,7 @@ export class CanvasConnection {
     try {
       if (draft.epoch !== this.state.snapshot?.collaborationEpoch) throw new Error('这份草稿属于恢复前的版本，不能自动提交。')
       const value = JSON.parse(draft.content) as { flight: Batch | null; pending: Operation[] }
-      this.flight = value.flight; this.pending = value.pending; this.acknowledged = false
+      this.flight = value.flight; this.pending = value.pending; this.committedRevision = null
       this.protect(); await this.journal?.flush(); await discardInputDraft(draft)
       this.notify({ scene: this.optimistic(), recovery: this.state.recovery.filter(item => item.id !== draft.id) })
       await this.retry()
