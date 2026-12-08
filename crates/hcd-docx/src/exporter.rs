@@ -115,7 +115,7 @@ pub fn export_docx(
             }
         }
     }
-    styles::stage_body_size(source, temp_dir.path(), &mut replacements, &mut additions)?;
+    styles::stage_body_defaults(source, temp_dir.path(), &mut replacements, &mut additions)?;
     let changed = StreamingOxmlRewriter::rewrite_with_additions(
         source,
         target,

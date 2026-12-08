@@ -1183,6 +1183,32 @@ mod tests {
         StructureOperation, StructurePatchBatch, TableEditAction, HCD_PATCH_SCHEMA_VERSION_4,
     };
 
+    fn assert_preserved_part(part: &str, original: &[u8], exported: &[u8]) {
+        if part == "word/styles.xml" {
+            let xml = std::str::from_utf8(exported).unwrap();
+            let document = roxmltree::Document::parse(xml).unwrap();
+            let defaults = document
+                .root_element()
+                .children()
+                .find(|node| node.has_tag_name((oxml::namespace::W, "docDefaults")))
+                .unwrap();
+            let fonts = defaults
+                .descendants()
+                .find(|node| node.has_tag_name((oxml::namespace::W, "rFonts")))
+                .unwrap();
+            assert_eq!(
+                fonts.attribute((oxml::namespace::W, "ascii")),
+                Some(hcd_core::DOCX_EDITOR_BODY_FONT)
+            );
+            assert_eq!(defaults.descendants().filter(|node| node.is_element()).count(), 4);
+            let mut authored = xml.to_owned();
+            authored.replace_range(defaults.range(), "");
+            assert_eq!(original, authored.as_bytes(), "authored styles changed");
+        } else {
+            assert_eq!(original, exported, "source part {part} changed");
+        }
+    }
+
     #[test]
     fn inserted_heading_exports_without_rebuilding_the_source_package() {
         let temp = tempfile::tempdir().unwrap();
@@ -1234,10 +1260,10 @@ mod tests {
             archive.read_control_part(name, 64 * 1024 * 1024).unwrap()
         };
         for name in names.iter().filter(|name| *name != "word/document.xml") {
-            assert_eq!(
-                read_part(&mut original, name),
-                read_part(&mut exported, name),
-                "source part {name} changed"
+            assert_preserved_part(
+                name,
+                &read_part(&mut original, name),
+                &read_part(&mut exported, name),
             );
         }
         let original_body =
@@ -1347,10 +1373,10 @@ mod tests {
         assert_eq!(names.len(), new.entries().len());
         for name in &names {
             if name != "word/document.xml" {
-                assert_eq!(
-                    old.read_control_part(name, 64 * 1024 * 1024).unwrap(),
-                    new.read_control_part(name, 64 * 1024 * 1024).unwrap(),
-                    "source part {name} changed"
+                assert_preserved_part(
+                    name,
+                    &old.read_control_part(name, 64 * 1024 * 1024).unwrap(),
+                    &new.read_control_part(name, 64 * 1024 * 1024).unwrap(),
                 );
             }
         }
@@ -1603,10 +1629,10 @@ mod tests {
         );
         for part in package.list_parts() {
             if part.trim_start_matches('/') != "word/document.xml" {
-                assert_eq!(
+                assert_preserved_part(
+                    part.trim_start_matches('/'),
                     package.read_part_bytes(part).unwrap(),
                     output.read_part_bytes(part).unwrap(),
-                    "changed part {part}"
                 );
             }
         }

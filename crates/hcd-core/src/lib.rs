@@ -43,7 +43,8 @@ pub use catalog::{
 };
 pub use docx_inline::{distribute_docx_inlines, extract_docx_inline_runs, DocxInlineRun};
 pub use docx_typography::{
-    docx_editor_heading, docx_editor_heading_css, DocxEditorHeading, DOCX_EDITOR_BODY_SIZE_PT,
+    docx_editor_heading, docx_editor_heading_css, DocxEditorHeading, DOCX_EDITOR_BODY_FONT,
+    DOCX_EDITOR_BODY_SIZE_PT,
 };
 pub use error::HcdError;
 pub use hash::{

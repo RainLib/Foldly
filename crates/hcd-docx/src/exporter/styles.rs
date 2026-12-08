@@ -1,6 +1,6 @@
 use super::package_error;
 use crate::importer::resolve_relationship_target;
-use hcd_core::{HcdError, DOCX_EDITOR_BODY_SIZE_PT, MAX_CONTROL_PART_BYTES};
+use hcd_core::{HcdError, DOCX_EDITOR_BODY_FONT, DOCX_EDITOR_BODY_SIZE_PT, MAX_CONTROL_PART_BYTES};
 use oxml::namespace::{CT, R, RELS, W};
 use oxml::rels::Relationships;
 use oxml::xml_util::apply_xpath_action;
@@ -17,7 +17,7 @@ const STYLES_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
 
 /// Persist the workbench fallback at the bottom of Word's style cascade.
-pub(super) fn stage_body_size(
+pub(super) fn stage_body_defaults(
     source: &Path,
     scratch: &Path,
     replacements: &mut HashMap<String, PathBuf>,
@@ -56,7 +56,12 @@ pub(super) fn stage_body_size(
     } else {
         format!(r#"<w:styles xmlns:w="{W}"/>"#)
     };
-    let Some(styles) = with_body_size(&existing)? else {
+    // A source theme already defines the application's fallback font scheme.
+    let has_theme = relationships
+        .all()
+        .values()
+        .any(|rel| rel.type_uri.ends_with("/theme") && rel.target_mode == "Internal");
+    let Some(styles) = with_body_defaults(&existing, has_theme)? else {
         return Ok(());
     };
     let local_styles = scratch.join("body-size-styles.xml");
@@ -108,25 +113,42 @@ pub(super) fn stage_body_size(
     Ok(())
 }
 
-fn with_body_size(xml: &str) -> Result<Option<String>, HcdError> {
+fn with_body_defaults(xml: &str, has_theme: bool) -> Result<Option<String>, HcdError> {
     let document = Document::parse(xml).map_err(invalid_styles)?;
     let root = document.root_element();
     let defaults = child(root, "docDefaults");
     let run_defaults = defaults.and_then(|node| child(node, "rPrDefault"));
     let properties = run_defaults.and_then(|node| child(node, "rPr"));
-    if properties.is_some_and(|node| child(node, "sz").is_some())
-        || default_paragraph_has_size(root)
-    {
+    let mut run_properties = default_paragraph_run_properties(root);
+    run_properties.extend(properties);
+    let has_size = run_properties.iter().any(|run| child(*run, "sz").is_some());
+    let has_font = has_theme
+        || run_properties
+            .iter()
+            .any(|run| child(*run, "rFonts").is_some());
+    if has_font && has_size {
         return Ok(None);
     }
 
     let namespace = escape(root.tag_name().namespace().unwrap_or(W));
-    let size = DOCX_EDITOR_BODY_SIZE_PT * 2;
-    let mut fragment = format!(r#"<w:sz xmlns:w="{namespace}" w:val="{size}"/>"#);
-    if properties.is_none_or(|node| child(node, "szCs").is_none()) {
+    let mut fragment = String::new();
+    if !has_font {
+        let font = DOCX_EDITOR_BODY_FONT;
         fragment.push_str(&format!(
-            r#"<w:szCs xmlns:w="{namespace}" w:val="{size}"/>"#
+            r#"<w:rFonts xmlns:w="{namespace}" w:ascii="{font}" w:hAnsi="{font}"/>"#
         ));
+    }
+    if !has_size {
+        let size = DOCX_EDITOR_BODY_SIZE_PT * 2;
+        fragment.push_str(&format!(r#"<w:sz xmlns:w="{namespace}" w:val="{size}"/>"#));
+        if run_properties
+            .iter()
+            .all(|run| child(*run, "szCs").is_none())
+        {
+            fragment.push_str(&format!(
+                r#"<w:szCs xmlns:w="{namespace}" w:val="{size}"/>"#
+            ));
+        }
     }
     let parent_path = if properties.is_some() {
         "/styles/docDefaults/rPrDefault/rPr"
@@ -150,7 +172,7 @@ fn with_body_size(xml: &str) -> Result<Option<String>, HcdError> {
         .map_err(invalid_styles)
 }
 
-fn default_paragraph_has_size(styles: Node<'_, '_>) -> bool {
+fn default_paragraph_run_properties<'a, 'input>(styles: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
     let namespace = styles.tag_name().namespace().unwrap_or(W);
     let paragraphs: Vec<_> = styles
         .children()
@@ -168,18 +190,17 @@ fn default_paragraph_has_size(styles: Node<'_, '_>) -> bool {
         )
     });
     let mut visited = HashSet::new();
+    let mut properties = Vec::new();
     while let Some(style) = current {
         if !visited.insert(style.range().start) {
             break;
         }
-        if child(style, "rPr").is_some_and(|run| child(run, "sz").is_some()) {
-            return true;
-        }
+        properties.extend(child(style, "rPr"));
         current = child(style, "basedOn")
             .and_then(|base| base.attribute((namespace, "val")))
             .and_then(|id| by_id.get(id).copied());
     }
-    false
+    properties
 }
 
 fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
@@ -203,7 +224,7 @@ mod tests {
         let xml = format!(
             r#"<s:styles xmlns:s="{W}"><s:docDefaults><s:rPrDefault><s:rPr><s:rFonts s:ascii="Arial"/><s:szCs s:val="26"/></s:rPr></s:rPrDefault><s:pPrDefault/></s:docDefaults></s:styles>"#
         );
-        let updated = with_body_size(&xml).unwrap().unwrap();
+        let updated = with_body_defaults(&xml, false).unwrap().unwrap();
         let document = Document::parse(&updated).unwrap();
         let properties = document
             .descendants()
@@ -221,11 +242,11 @@ mod tests {
             child(properties, "rFonts").unwrap().attribute((W, "ascii")),
             Some("Arial")
         );
-        assert!(with_body_size(&updated).unwrap().is_none());
+        assert!(with_body_defaults(&updated, false).unwrap().is_none());
     }
 
     #[test]
-    fn preserves_explicit_size_inherited_by_the_default_paragraph() {
+    fn supplies_the_workbench_face_without_resetting_inherited_size() {
         let xml = format!(
             r#"<w:styles xmlns:w="{W}">
                  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
@@ -236,6 +257,19 @@ mod tests {
                  </w:style>
                </w:styles>"#
         );
-        assert!(with_body_size(&xml).unwrap().is_none());
+        assert!(with_body_defaults(&xml, true).unwrap().is_none());
+        let updated = with_body_defaults(&xml, false).unwrap().unwrap();
+        let document = Document::parse(&updated).unwrap();
+        let run = document
+            .descendants()
+            .find(|node| node.has_tag_name((W, "rPrDefault")))
+            .unwrap();
+        let properties = child(run, "rPr").unwrap();
+        assert_eq!(
+            child(properties, "rFonts").unwrap().attribute((W, "ascii")),
+            Some(DOCX_EDITOR_BODY_FONT)
+        );
+        assert!(child(properties, "sz").is_none());
+        assert!(with_body_defaults(&updated, false).unwrap().is_none());
     }
 }

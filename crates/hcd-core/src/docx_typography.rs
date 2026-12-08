@@ -2,6 +2,7 @@
 //! Imported Word styles still own the appearance of existing paragraphs.
 
 pub const DOCX_EDITOR_BODY_SIZE_PT: u16 = 12;
+pub const DOCX_EDITOR_BODY_FONT: &str = "Times New Roman";
 
 #[derive(Clone, Copy)]
 pub struct DocxEditorHeading {

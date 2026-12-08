@@ -3069,7 +3069,20 @@ test('Word keeps default body size, title size, mixed run formatting and section
   const plain = preview.getByText('stays in section two.', { exact: true })
   await expect(plain).toHaveCSS('font-size', '16px')
   await expect(preview.locator('.hcd-virtual-page').first()).toBeVisible()
-  await expect(preview.locator('body')).toHaveAttribute('data-hcd-page-count', /^[2-9]\d*$/)
+  await expect(preview.locator('body')).toHaveAttribute('data-hcd-page-count', /^(?:[2-9]|[1-9]\d+)$/)
+  const rowPages = await preview.locator('.hcd-virtual-page').evaluateAll(sheets => sheets
+    .map(sheet => Array.from(sheet.querySelectorAll('tr')).flatMap(row => {
+      const label = row.textContent?.match(/ROW \d+/)?.[0]
+      return label ? [{ label, height: row.getBoundingClientRect().height }] : []
+    }))
+    .filter(rows => rows.length)
+  )
+  expect(rowPages.map(rows => [rows[0].label, rows.at(-1)!.label])).toEqual([
+    ['ROW 00', 'ROW 13'], ['ROW 00', 'ROW 27'], ['ROW 00', 'ROW 30'],
+  ])
+  expect(rowPages.flat().every(row => row.height >= 26.64)).toBe(true)
+  const pageCount = Number(await preview.locator('body').getAttribute('data-hcd-page-count'))
+  writeFileSync(info.outputPath('pagination.json'), JSON.stringify({ pageCount, rowPages }, null, 2))
   await title.scrollIntoViewIfNeeded()
   await page.screenshot({ path: info.outputPath('workbench-typography.png') })
 
@@ -3102,6 +3115,7 @@ with ZipFile(sys.argv[1]) as old, ZipFile(sys.argv[2]) as new:
     assert defaults is not None
     for size in ('sz', 'szCs'):
         assert defaults.find('w:rPrDefault/w:rPr/w:' + size, ns).get(attr + 'val') == '24'
+    assert defaults.find('w:rPrDefault/w:rPr/w:rFonts', ns).get(attr + 'ascii') == 'Times New Roman'
     exported_styles.remove(defaults)
     assert ET.tostring(authored_styles) == ET.tostring(exported_styles)
     original, exported = ET.fromstring(old.read(part)), ET.fromstring(new.read(part))
@@ -3169,7 +3183,34 @@ test('Word high fidelity downloads preserve native parts and match every preview
   expect(docxResponse.status()).toBe(200)
   const docx=info.outputPath('native.docx');writeFileSync(docx,await docxResponse.body())
   const source=resolve(root,'service','sources',`${fidelityId}.docx`)
-  const checked=spawnSync('python3',['-c','import sys,zipfile,xml.etree.ElementTree as E\na=zipfile.ZipFile(sys.argv[1]);b=zipfile.ZipFile(sys.argv[2])\nassert set(a.namelist())==set(b.namelist())\nfor p in a.namelist():\n if p!="word/document.xml": assert a.read(p)==b.read(p),p\nfor p in b.namelist():\n if p.endswith((".xml",".rels")): E.fromstring(b.read(p))',source,docx],{encoding:'utf8'})
+  const checked = spawnSync('python3', ['-c', `
+import sys, zipfile, xml.etree.ElementTree as E
+a = zipfile.ZipFile(sys.argv[1])
+b = zipfile.ZipFile(sys.argv[2])
+assert set(a.namelist()) == set(b.namelist())
+styles = 'word/styles.xml'
+for part in a.namelist():
+    if part not in ('word/document.xml', styles):
+        assert a.read(part) == b.read(part), part
+for part in b.namelist():
+    if part.endswith(('.xml', '.rels')):
+        E.fromstring(b.read(part))
+if styles in a.namelist() and a.read(styles) != b.read(styles):
+    w = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+    old, new = [E.fromstring(archive.read(styles)) for archive in (a,b)]
+    defaults = new.find(w+'docDefaults')
+    assert defaults is not None
+    if old.find(w+'docDefaults') is None:
+        props = defaults.find(w+'rPrDefault/'+w+'rPr')
+        assert props.find(w+'rFonts').get(w+'ascii') == 'Times New Roman'
+        new.remove(defaults)
+        assert E.tostring(old) == E.tostring(new)
+    else:
+        # Any archived source defaults still win and all authored styles remain present.
+        for child in old:
+            if child.tag != w+'docDefaults':
+                assert any(E.tostring(child) == E.tostring(current) for current in new)
+`, source, docx], { encoding: 'utf8' })
   expect(checked.status,checked.stderr).toBe(0)
   if (!copied) {
     const nativeText=spawnSync(binary,['view',docx,'text'],{encoding:'utf8'})

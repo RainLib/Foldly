@@ -311,7 +311,8 @@ pub fn render_standalone_html_with_transform(
     }
     if paginate_docx_preview {
         let default_typography = format!(
-            r#"body[data-hcd-source-format="docx"]{{font-family:"Times New Roman",serif;font-size:{}pt;line-height:normal}}"#,
+            r#"body[data-hcd-source-format="docx"]{{font-family:"{}",serif;font-size:{}pt;line-height:normal}}"#,
+            crate::DOCX_EDITOR_BODY_FONT,
             crate::DOCX_EDITOR_BODY_SIZE_PT,
         );
         write_bounded(
