@@ -1205,7 +1205,13 @@ mod tests {
                 .find(|node| node.has_tag_name((oxml::namespace::W, "spacing")))
                 .unwrap();
             assert_eq!(spacing.attribute((oxml::namespace::W, "after")), Some("0"));
-            assert_eq!(defaults.descendants().filter(|node| node.is_element()).count(), 7);
+            assert_eq!(
+                defaults
+                    .descendants()
+                    .filter(|node| node.is_element())
+                    .count(),
+                7
+            );
             let mut authored = xml.to_owned();
             authored.replace_range(defaults.range(), "");
             assert_eq!(original, authored.as_bytes(), "authored styles changed");
