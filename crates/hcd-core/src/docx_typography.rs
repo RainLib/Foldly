@@ -1,5 +1,7 @@
-//! Default typography for headings created in the Word workbench.
+//! Default typography for the Word workbench.
 //! Imported Word styles still own the appearance of existing paragraphs.
+
+pub const DOCX_EDITOR_BODY_SIZE_PT: u16 = 12;
 
 #[derive(Clone, Copy)]
 pub struct DocxEditorHeading {

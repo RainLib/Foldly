@@ -14,6 +14,7 @@ mod pictures;
 pub(super) mod review;
 mod rich_text;
 mod structure;
+mod styles;
 mod tracked;
 pub use pictures::validate_picture_target;
 
@@ -114,6 +115,7 @@ pub fn export_docx(
             }
         }
     }
+    styles::stage_body_size(source, temp_dir.path(), &mut replacements, &mut additions)?;
     let changed = StreamingOxmlRewriter::rewrite_with_additions(
         source,
         target,

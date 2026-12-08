@@ -74,10 +74,11 @@ pub(crate) fn create_blank_docx_with_locale(
     } else {
         ""
     };
+    let body_size = hcd_core::DOCX_EDITOR_BODY_SIZE_PT * 2;
     let styles_xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:docDefaults><w:rPrDefault><w:rPr>{}</w:rPr></w:rPrDefault>{}</w:docDefaults>
+  <w:docDefaults><w:rPrDefault><w:rPr>{}<w:sz w:val="{body_size}"/><w:szCs w:val="{body_size}"/></w:rPr></w:rPrDefault>{}</w:docDefaults>
   <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
   <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/></w:style>
   <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/></w:style>

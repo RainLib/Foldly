@@ -310,6 +310,16 @@ pub fn render_standalone_html_with_transform(
         )?;
     }
     if paginate_docx_preview {
+        let default_typography = format!(
+            r#"body[data-hcd-source-format="docx"]{{font-family:"Times New Roman",serif;font-size:{}pt;line-height:normal}}"#,
+            crate::DOCX_EDITOR_BODY_SIZE_PT,
+        );
+        write_bounded(
+            output,
+            &mut written,
+            options.max_output_bytes,
+            default_typography.as_bytes(),
+        )?;
         write_bounded(
             output,
             &mut written,
@@ -457,7 +467,6 @@ pub fn render_standalone_html_with_transform(
 }
 
 const DOCX_VIRTUAL_PAGE_CSS: &str = r#"
-body[data-hcd-source-format="docx"]{font-family:"Times New Roman",serif;font-size:12pt;line-height:normal}
 body.hcd-docx-paginated{width:auto!important;max-width:none!important;min-width:0!important;min-height:0!important;margin:24px auto!important;padding:0!important;background:transparent!important;box-shadow:none!important;display:flex!important;flex-direction:column;align-items:center;gap:20px}
 body.hcd-docx-paginated>.hcd-virtual-page{box-sizing:border-box;flex:0 0 auto;position:relative;isolation:isolate;overflow:hidden;background:#fff;box-shadow:0 3px 18px #0002;content-visibility:visible;contain:none}
 body.hcd-docx-paginated>.hcd-virtual-page[data-hcd-page-overflow="true"]{height:auto!important;overflow:visible}

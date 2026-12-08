@@ -6460,7 +6460,7 @@ fn relationship_part_path(source_part: &str) -> String {
     }
 }
 
-fn resolve_relationship_target(source_part: &str, target: &str) -> Result<String, HcdError> {
+pub(super) fn resolve_relationship_target(source_part: &str, target: &str) -> Result<String, HcdError> {
     let source_parent = Path::new(source_part)
         .parent()
         .unwrap_or_else(|| Path::new(""));

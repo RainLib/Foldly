@@ -235,6 +235,21 @@ with zipfile.ZipFile(path,'w') as archive:
     else if (file === 'md') writeFileSync(source, '# Markdown workspace\n\n**Bold** and [link](https://example.com).\n')
     else if (file === 'html') writeFileSync(source, '<!doctype html><html><body><h1>HTML workspace</h1><p>Preview and edit this document.</p></body></html>')
     else if (file === 'txt') writeFileSync(source,`First paragraph ${id}\n\nSecond paragraph ${id}\n`)
+    else if (id === 'export-word-typography') {
+      const generated = spawnSync('python3', ['-c', `
+from zipfile import ZipFile
+import sys
+with ZipFile(sys.argv[1]) as original, ZipFile(sys.argv[2], 'w') as updated:
+    for item in original.infolist():
+        data = original.read(item)
+        if item.filename == 'word/styles.xml':
+            size = b'<w:sz w:val="22"/>'
+            assert data.count(size) == 1
+            data = data.replace(size, b'')
+        updated.writestr(item, data)
+`, resolve(repo,file), source], { encoding: 'utf8' })
+      if (generated.status !== 0) throw new Error(`default Word size fixture failed: ${generated.stderr}`)
+    }
     else copyFileSync(resolve(repo,file),source)
     const result = spawnSync(binary,['hdoc','import',source,'--output',resolve(service,`${id}.hcd`),'--document-id',id],{encoding:'utf8'})
     if (result.status !== 0) throw new Error(`fixture import failed: ${result.stderr}`)
@@ -3004,7 +3019,7 @@ test('Word export downloads use the document title and selected extension and co
   }
 })
 
-test('Word keeps title size, mixed run formatting and sections in the downloaded DOCX', async ({page}, info) => {
+test('Word keeps default body size, title size, mixed run formatting and sections in the downloaded DOCX', async ({page}, info) => {
   const id = 'export-word-typography'
   await page.setViewportSize({ width: 1920, height: 1080 })
   await open(page, id)
@@ -3051,6 +3066,8 @@ test('Word keeps title size, mixed run formatting and sections in the downloaded
   await expect(span).toHaveCSS('font-style', 'italic')
   await expect(span).toHaveCSS('text-decoration-line', 'underline')
   await expect(span).toHaveCSS('color', 'rgb(36, 99, 138)')
+  const plain = preview.getByText('stays in section two.', { exact: true })
+  await expect(plain).toHaveCSS('font-size', '16px')
   await expect(preview.locator('.hcd-virtual-page').first()).toBeVisible()
   await expect(preview.locator('body')).toHaveAttribute('data-hcd-page-count', /^[2-9]\d*$/)
   await title.scrollIntoViewIfNeeded()
@@ -3077,7 +3094,16 @@ part = 'word/document.xml'
 with ZipFile(sys.argv[1]) as old, ZipFile(sys.argv[2]) as new:
     assert new.testzip() is None
     assert set(old.namelist()) == set(new.namelist())
-    assert all(old.read(name) == new.read(name) for name in old.namelist() if name != part)
+    styles = 'word/styles.xml'
+    assert all(old.read(name) == new.read(name) for name in old.namelist() if name not in (part, styles))
+    authored_styles = ET.fromstring(old.read(styles))
+    exported_styles = ET.fromstring(new.read(styles))
+    defaults = exported_styles.find('w:docDefaults', ns)
+    assert defaults is not None
+    for size in ('sz', 'szCs'):
+        assert defaults.find('w:rPrDefault/w:rPr/w:' + size, ns).get(attr + 'val') == '24'
+    exported_styles.remove(defaults)
+    assert ET.tostring(authored_styles) == ET.tostring(exported_styles)
     original, exported = ET.fromstring(old.read(part)), ET.fromstring(new.read(part))
     for tag in ('sectPr', 'tbl'):
         assert [ET.tostring(node) for node in original.findall('.//w:'+tag, ns)] == [ET.tostring(node) for node in exported.findall('.//w:'+tag, ns)]
