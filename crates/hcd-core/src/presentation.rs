@@ -207,6 +207,15 @@ pub fn render_standalone_html_with_transform(
     output: &mut impl Write,
     mut transform: impl FnMut(&str) -> Result<String, HcdError>,
 ) -> Result<HtmlPresentationReport, HcdError> {
+    render_standalone_html_with_chunk_transform(bundle, options, output, |_, html| transform(html))
+}
+
+pub fn render_standalone_html_with_chunk_transform(
+    bundle: &Bundle,
+    options: &HtmlPresentationOptions,
+    output: &mut impl Write,
+    mut transform: impl FnMut(&crate::ChunkDescriptor, &str) -> Result<String, HcdError>,
+) -> Result<HtmlPresentationReport, HcdError> {
     let head = bundle.manifest()?;
     let (manifest, revision) = manifest_at_revision(bundle, &head, options.revision)?;
     let layout = crate::pdf_page_layout(bundle, &manifest)?;
@@ -405,7 +414,7 @@ pub fn render_standalone_html_with_transform(
             } else {
                 html
             };
-            let presented_html = transform(&presented_html)?;
+            let presented_html = transform(&descriptor, &presented_html)?;
             if presented_html.len() > MAX_CHUNK_BYTES.saturating_mul(4) {
                 return Err(HcdError::ResourceLimit(format!(
                     "presentation transform expanded chunk {} beyond {} bytes",

@@ -32,10 +32,6 @@ pub(crate) fn export(
         return Err(error("cannot export an invalid HCD bundle"));
     }
     let temp = tempfile::tempdir().map_err(error)?;
-    let html = temp.path().join("preview.html");
-    let dom = temp.path().join("prepared.html");
-    let pdf = temp.path().join("output.pdf");
-    let log = temp.path().join("browser.log");
     let mut source = Vec::new();
     office_engine::render_hcd_html(
         bundle,
@@ -68,74 +64,7 @@ pub(crate) fn export(
         .into_owned();
     let policy=format!("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'\"/>");
     source = source.replacen("<head>", &format!("<head>{policy}"), 1);
-    std::fs::write(&html, source).map_err(error)?;
-    let mut command = Command::new(browser);
-    command
-        .args([
-            "--headless=new",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-background-networking",
-            "--disable-sync",
-            "--disable-extensions",
-            "--no-pdf-header-footer",
-            "--window-size=1600,1200",
-            "--virtual-time-budget=10000",
-            "--timeout=45000",
-            "--dump-dom",
-        ])
-        .arg(format!(
-            "--user-data-dir={}",
-            temp.path().join("profile").display()
-        ))
-        .arg(format!("--print-to-pdf={}", pdf.display()))
-        .arg(format!("file://{}", html.display()))
-        .stdin(Stdio::null())
-        .stdout(std::fs::File::create(&dom).map_err(error)?)
-        .stderr(std::fs::File::create(&log).map_err(error)?);
-    let mut child = command.spawn().map_err(error)?;
-    let deadline = Instant::now() + Duration::from_secs(50);
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(error)? {
-            break status;
-        }
-        if std::fs::metadata(&dom).is_ok_and(|m| m.len() > 512 * 1024 * 1024)
-            || std::fs::metadata(&pdf).is_ok_and(|m| m.len() > 256 * 1024 * 1024)
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error(
-                "Word PDF rendering exceeded its output budget; no download was issued",
-            ));
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error(
-                "Word PDF rendering timed out; no download was issued",
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    if !status.success() {
-        return Err(error(format!(
-            "Word PDF renderer failed: {}",
-            std::fs::read_to_string(log)
-                .unwrap_or_default()
-                .chars()
-                .take(2000)
-                .collect::<String>()
-        )));
-    }
-    if std::fs::metadata(&dom).map_err(error)?.len() > 512 * 1024 * 1024
-        || std::fs::metadata(&pdf).map_err(error)?.len() > 256 * 1024 * 1024
-    {
-        return Err(error(
-            "Word PDF rendering exceeded its output budget; no download was issued",
-        ));
-    }
-    let prepared = std::fs::read_to_string(&dom).map_err(error)?;
+    let (prepared, pdf) = print_preview(source, &browser, temp.path(), "Word")?;
     if regex::Regex::new(r#"<body\b[^>]*\bdata-hcd-pagination-error="|<section\b[^>]*\bdata-hcd-page-overflow="true""#).expect("constant error pattern").is_match(&prepared)
     {
         return Err(error("Word preview contains a pagination error or an oversized unsplittable object; PDF export stopped to avoid clipping"));
@@ -223,4 +152,84 @@ pub(crate) fn export(
     }
     std::fs::copy(pdf, output).map_err(error)?;
     Ok(pages)
+}
+
+pub(super) fn print_preview(
+    source: String,
+    browser: &Path,
+    temp: &Path,
+    document_type: &str,
+) -> Result<(String, PathBuf), HandlerError> {
+    let html = temp.join("preview.html");
+    let dom = temp.join("prepared.html");
+    let pdf = temp.join("output.pdf");
+    let log = temp.join("browser.log");
+    std::fs::write(&html, source).map_err(error)?;
+    let mut command = Command::new(browser);
+    command
+        .args([
+            "--headless=new",
+            "--disable-gpu",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--disable-extensions",
+            "--no-pdf-header-footer",
+            "--window-size=1600,1200",
+            "--virtual-time-budget=10000",
+            "--timeout=45000",
+            "--dump-dom",
+        ])
+        .arg(format!(
+            "--user-data-dir={}",
+            temp.join("profile").display()
+        ))
+        .arg(format!("--print-to-pdf={}", pdf.display()))
+        .arg(format!("file://{}", html.display()))
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(&dom).map_err(error)?)
+        .stderr(std::fs::File::create(&log).map_err(error)?);
+    let mut child = command.spawn().map_err(error)?;
+    let deadline = Instant::now() + Duration::from_secs(50);
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(error)? {
+            break status;
+        }
+        if std::fs::metadata(&dom).is_ok_and(|m| m.len() > 512 * 1024 * 1024)
+            || std::fs::metadata(&pdf).is_ok_and(|m| m.len() > 256 * 1024 * 1024)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error(format!(
+                "{document_type} PDF rendering exceeded its output budget; no download was issued"
+            )));
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error(format!(
+                "{document_type} PDF rendering timed out; no download was issued"
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    if !status.success() {
+        return Err(error(format!(
+            "{document_type} PDF renderer failed: {}",
+            std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .chars()
+                .take(2000)
+                .collect::<String>()
+        )));
+    }
+    if std::fs::metadata(&dom).map_err(error)?.len() > 512 * 1024 * 1024
+        || std::fs::metadata(&pdf).map_err(error)?.len() > 256 * 1024 * 1024
+    {
+        return Err(error(format!(
+            "{document_type} PDF rendering exceeded its output budget; no download was issued"
+        )));
+    }
+    Ok((std::fs::read_to_string(&dom).map_err(error)?, pdf))
 }

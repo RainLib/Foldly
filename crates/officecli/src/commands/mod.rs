@@ -9,6 +9,7 @@ mod extract_text;
 mod format_handler_session;
 mod get;
 pub(crate) mod hdoc;
+mod hdoc_pptx_pdf;
 mod hdoc_raster_pdf;
 pub(crate) mod hdoc_word_pdf;
 mod help;

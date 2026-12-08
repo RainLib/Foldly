@@ -805,14 +805,20 @@ async fn export_document_inner(
             .arg(requested.to_string())
             .arg("--catalog")
             .arg(state.catalog.root());
-        if mode.source {
-            let source = state
-                .root
-                .join("sources")
-                .join(format!("{id}.{}", head.source.format));
-            if !source.is_file() {
-                return Err(bad("immutable source is unavailable"));
-            }
+        let source = state
+            .root
+            .join("sources")
+            .join(format!("{id}.{}", head.source.format));
+        let has_source = source.is_file();
+        if mode.source && !has_source {
+            return Err(bad("immutable source is unavailable"));
+        }
+        if mode.source
+            || (format == "pdf"
+                && mode.id == "visual"
+                && head.source.format == "pptx"
+                && has_source)
+        {
             command.arg("--source").arg(source);
         }
         if let Some(range) = range {

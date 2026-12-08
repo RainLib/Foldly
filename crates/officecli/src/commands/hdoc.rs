@@ -1449,6 +1449,60 @@ fn export(
             format!("Exported {pages} preview pages to {}", command.output),
         );
     }
+    if target == "pdf" && head.source.format == "pptx" {
+        if let Some(browser) = super::hdoc_word_pdf::browser() {
+            let source = command.source.as_deref().map(Path::new);
+            if let Some(source) = source {
+                if hash_file(source).map_err(handler_error)? != head.source.sha256 {
+                    return Err(handler_error(HcdError::SourceMismatch(
+                        "immutable PowerPoint source does not match the imported document".into(),
+                    )));
+                }
+            }
+            let revision = command.revision.unwrap_or(head.revision);
+            let theme_stylesheet = command
+                .catalog
+                .as_ref()
+                .map(|path| {
+                    hcd_core::DiskCatalog::open(path).and_then(|catalog| {
+                        hcd_core::theme_presentation_css(&catalog, &bundle, Some(revision))
+                    })
+                })
+                .transpose()
+                .map_err(handler_error)?
+                .flatten();
+            let pages = super::hdoc_pptx_pdf::export(
+                &bundle,
+                source,
+                revision,
+                theme_stylesheet,
+                &browser,
+                Path::new(&command.output),
+            )?;
+            let report = FidelityReport {
+                schema_version: HCD_SCHEMA_VERSION.into(),
+                level: FidelityLevel::Visual,
+                preserved: vec![
+                    format!("{pages} preview slides at their original dimensions"),
+                    "slide text, positioning, embedded pictures and preview effects".into(),
+                ],
+                flattened: vec![],
+                dropped: vec!["speaker notes, transitions and animation".into()],
+                warnings: vec![],
+            };
+            if let Some(path) = command.fidelity_report.as_deref() {
+                write_semantic_fidelity_report(path, &report)?;
+            }
+            return render(
+                &report,
+                format,
+                format!(
+                    "Exported {pages} PowerPoint preview slides to {}",
+                    command.output
+                ),
+            );
+        }
+    }
     if target == "html"
         && !(command.source.is_some() && normalize_format(&head.source.format) == "html")
     {

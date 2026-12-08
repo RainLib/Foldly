@@ -9,7 +9,7 @@ mod html;
 pub mod registry;
 
 pub use create::{create_document, CreateOptions, CreateSummary};
-pub use hcd_html::render_hcd_html;
+pub use hcd_html::{render_hcd_html, render_hcd_html_with_chunks};
 pub use html::{
     convert_html, convert_html_with_assets, convert_html_with_word_formats, HtmlConversionSummary,
     SemanticAsset,

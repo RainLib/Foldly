@@ -66,8 +66,9 @@ pub use pdf_layout::{
     PDF_BLANK_WIDTH_PT,
 };
 pub use presentation::{
-    manifest_at_revision, render_standalone_html, render_standalone_html_with_transform,
-    HtmlPresentationOptions, HtmlPresentationReport, DEFAULT_HTML_PRESENTATION_MAX_BYTES,
+    manifest_at_revision, render_standalone_html, render_standalone_html_with_chunk_transform,
+    render_standalone_html_with_transform, HtmlPresentationOptions, HtmlPresentationReport,
+    DEFAULT_HTML_PRESENTATION_MAX_BYTES,
 };
 pub use restore::restore_revision;
 pub use search::{search_bundle, search_workspace, SearchHit, SearchResult};

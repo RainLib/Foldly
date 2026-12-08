@@ -1,6 +1,8 @@
 //! Shared, bounded standalone HTML export for CLI and HTTP clients.
 use base64::Engine;
-use hcd_core::{Bundle, HcdError, HtmlPresentationOptions, HtmlPresentationReport};
+use hcd_core::{
+    Bundle, ChunkDescriptor, HcdError, HtmlPresentationOptions, HtmlPresentationReport,
+};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 
@@ -8,6 +10,15 @@ pub fn render_hcd_html(
     bundle: &Bundle,
     options: &HtmlPresentationOptions,
     output: &mut impl Write,
+) -> Result<HtmlPresentationReport, HcdError> {
+    render_hcd_html_with_chunks(bundle, options, output, |_, _| Ok(None))
+}
+
+pub fn render_hcd_html_with_chunks(
+    bundle: &Bundle,
+    options: &HtmlPresentationOptions,
+    output: &mut impl Write,
+    mut transform: impl FnMut(&ChunkDescriptor, &str) -> Result<Option<String>, HcdError>,
 ) -> Result<HtmlPresentationReport, HcdError> {
     let revision = options.revision.unwrap_or(bundle.manifest()?.revision);
     let known: HashMap<_, _> = bundle
@@ -19,7 +30,9 @@ pub fn render_hcd_html(
         regex::Regex::new(r"asset://sha256/([0-9a-f]{64})").expect("constant asset pattern");
     let mut cache = HashMap::<String, String>::new();
     let mut cached_bytes = 0u64;
-    hcd_core::render_standalone_html_with_transform(bundle, options, output, |html| {
+    hcd_core::render_standalone_html_with_chunk_transform(bundle, options, output, |chunk, html| {
+        let presentation = transform(chunk, html)?;
+        let html = presentation.as_deref().unwrap_or(html);
         let mut transformed = String::new();
         let mut previous = 0;
         for matched in pattern.captures_iter(html) {
