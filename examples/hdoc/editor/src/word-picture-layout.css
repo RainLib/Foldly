@@ -21,6 +21,12 @@
   pointer-events: none;
 }
 
+.word-picture-live-paragraph {
+  position: relative;
+  isolation: isolate;
+}
+.hcd-surface .canvas-viewport:has([data-word-picture-moving]) { overflow-anchor: none }
+
 .word-picture-drag-preview {
   opacity: .72;
   outline: 2px solid #327e6e;

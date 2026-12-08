@@ -9,7 +9,7 @@ function key(node: Node): string | null {
   }
   return null
 }
-const owned = (node: Node) => node.nodeType === 1 && (node as Element).matches('.hcd-direct-editor,.hcd-draft-text,[data-agent-canvas-layer]')
+const owned = (node: Node) => node.nodeType === 1 && (node as Element).matches('.hcd-direct-editor,.hcd-draft-text,.word-picture-live,[data-agent-canvas-layer]')
 const compatible = (a: Node, b: Node) => a.nodeType === b.nodeType && (a.nodeType !== 1 || (a as Element).localName === (b as Element).localName && (a as Element).namespaceURI === (b as Element).namespaceURI)
 
 export function patchPreviewDom(current: Element, next: Element) {

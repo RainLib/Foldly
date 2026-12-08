@@ -121,14 +121,19 @@ function restoreWordLineHeight(element) {
   wordLineHeights.delete(element);
 }
 
+const picturePixels = value => {
+  const emu = Number(value);
+  return Number.isFinite(emu) ? Math.max(-25_400_000, Math.min(25_400_000, emu)) / 9525 : 0;
+};
+
 function applyWordPictures(root) {
-  const px = value => {
-    const emu = Number(value);
-    return Number.isFinite(emu) ? Math.max(-25_400_000, Math.min(25_400_000, emu)) / 9525 : 0;
-  };
-  root.querySelectorAll('[data-hcd-word-wrap-space]').forEach(space => space.remove());
+  const px = picturePixels;
+  root.querySelectorAll('[data-hcd-word-wrap-space]').forEach(space => {
+    if (!space.closest('.word-picture-live') && space.style.display !== 'none') space.remove();
+  });
   for (const image of root.querySelectorAll('img[data-hcd-source-part="word/document.xml"][data-hcd-drawing-id]')) {
     const data = image.dataset;
+    if (data.hcdPictureDragging) continue;
     let layout;
     try { layout = data.hcdDocxPictureLayout ? JSON.parse(data.hcdDocxPictureLayout) : null; }
     catch { continue; }
@@ -149,9 +154,13 @@ function applyWordPictures(root) {
       style.removeProperty(property);
     }
     image.dataset.hcdEffectiveWrap = mode;
+    if (layout?.anchor) {
+      layoutAnchoredWordPicture(paragraph, image, layout);
+      continue;
+    }
     if (mode === 'inline') {
       style.display = 'inline-block';
-      style.verticalAlign = layout?.anchor ? 'baseline' : 'middle';
+      style.verticalAlign = 'middle';
       continue;
     }
     const align = layout?.horizontalAlignment
@@ -160,10 +169,6 @@ function applyWordPictures(root) {
     const y = px(layout?.verticalOffsetEmu ?? data.hcdPositionVOffsetEmu ?? data.hcdSimpleYEmu);
     const side = layout?.wrapSide || data.hcdWrapSide;
     const distance = edge => px(layout?.textDistanceEmu ?? data[`hcdDistance${edge}Emu`]);
-    if (layout?.anchor) {
-      placeDraggedWordPicture(paragraph, image, mode, align, x, y, side, distance);
-      continue;
-    }
     if (mode === 'behind' || mode === 'inFront') {
       paragraph.style.position = 'relative';
       paragraph.style.isolation = 'isolate';
@@ -195,26 +200,46 @@ function applyWordPictures(root) {
   }
 }
 
-function placeDraggedWordPicture(paragraph, image, mode, align, x, y, side, distance) {
+const wordPictureSpaces = new WeakMap();
+
+/** Lay out one anchored picture. A transient widget can own the spacer while
+ * using the actual paragraph for the positioning reference. */
+export function layoutAnchoredWordPicture(paragraph, image, layout, container = paragraph) {
   const style = image.style;
+  let space = wordPictureSpaces.get(image);
+  const mode = layout.wrap;
+  if (mode === 'inline') {
+    style.display = 'inline-block';
+    style.verticalAlign = 'baseline';
+    return;
+  }
+  const data = image.dataset;
+  const align = layout.horizontalAlignment || (layout.horizontalOffsetEmu == null ? data.hcdPositionHAlign : null);
+  const x = picturePixels(layout.horizontalOffsetEmu ?? data.hcdPositionHOffsetEmu ?? data.hcdSimpleXEmu);
+  const y = picturePixels(layout.verticalOffsetEmu ?? data.hcdPositionVOffsetEmu ?? data.hcdSimpleYEmu);
+  const side = layout.wrapSide || data.hcdWrapSide;
+  const distance = edge => picturePixels(layout.textDistanceEmu ?? data[`hcdDistance${edge}Emu`]);
   const width = paragraph.clientWidth;
   const imageWidth = image.offsetWidth || Number(image.dataset.hcdWidthEmu) / 9525 || 0;
   const imageHeight = image.offsetHeight || Number(image.dataset.hcdHeightEmu) / 9525 || 0;
   const indent = parseFloat(paragraph.ownerDocument.defaultView.getComputedStyle(paragraph).marginLeft) || 0;
   const left = align === 'right' ? width - imageWidth : align === 'center' ? (width - imageWidth) / 2
     : (align === 'left' ? 0 : x) - indent;
-  paragraph.style.position = 'relative';
-  paragraph.style.isolation = 'isolate';
+  if (container === paragraph) {
+    paragraph.style.position = 'relative';
+    paragraph.style.isolation = 'isolate';
+  }
   image.dataset.hcdPicturePositioned = 'true';
   style.display = 'block';
   style.position = 'absolute';
   style.left = `${left}px`;
   style.top = `${y}px`;
   style.zIndex = mode === 'behind' ? '-1' : '1';
-  if (mode === 'behind' || mode === 'inFront') return;
-
   const bottom = y + imageHeight + distance('Bottom');
-  if (bottom <= 0) return;
+  if (mode === 'behind' || mode === 'inFront' || bottom <= 0) {
+    space?.remove();
+    return;
+  }
   const reserveLeft = Math.max(0, Math.min(width, left + imageWidth + distance('Right')));
   const reserveRight = Math.max(0, Math.min(width, width - left + distance('Left')));
   const fullWidth = mode === 'topAndBottom';
@@ -222,13 +247,16 @@ function placeDraggedWordPicture(paragraph, image, mode, align, x, y, side, dist
   // One CSS line box can use one side of a float, so the longer available
   // line is used when a native mode permits text on both sides.
   const floatRight = !fullWidth && (side === 'left' || side !== 'right' && reserveRight < reserveLeft);
-  const space = paragraph.ownerDocument.createElement('span');
-  space.dataset.hcdWordWrapSpace = 'true';
-  space.setAttribute('aria-hidden', 'true');
+  if (!space) {
+    space = paragraph.ownerDocument.createElement('span');
+    space.dataset.hcdWordWrapSpace = data.hcdId || 'true';
+    space.setAttribute('aria-hidden', 'true');
+    wordPictureSpaces.set(image, space);
+  }
   Object.assign(space.style, {
     display: 'block', float: floatRight ? 'right' : 'left', pointerEvents: 'none',
     width: `${fullWidth ? width : floatRight ? reserveRight : reserveLeft}px`,
     height: `${bottom}px`, shapeOutside: `inset(${Math.max(0, y - distance('Top'))}px 0 0 0)`,
   });
-  paragraph.prepend(space);
+  if (space.parentElement !== container) container.prepend(space);
 }

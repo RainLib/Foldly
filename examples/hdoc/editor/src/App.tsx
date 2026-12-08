@@ -25,7 +25,7 @@ import { DraftRecovery, useSemanticDraft } from './useSemanticDraft.tsx'
 import { clearPastedBlockIds, jsonToSnapshot, schemaExtensions, type Projection } from './schema.ts'
 import { ContextMenu, type MenuAction } from './ContextMenu.tsx'
 import { CommandMenu } from './CommandMenu.tsx'
-import { api, type Session } from './api.ts'
+import { api, ApiResponseError, type Session } from './api.ts'
 import { loadTheme, type ThemeFace } from './themeCss.ts'
 import { BlockFontPicker } from './BlockFontPicker.tsx'
 import { FixedViewer } from './FixedViewer.tsx'
@@ -42,6 +42,7 @@ import { WordRunningMargin } from './WordRunningMargin.tsx'
 import { createSemanticResources } from './semanticResources.ts'
 import { WordPagePreview } from './WordPagePreview.tsx'
 import { WordPictureLayoutDialog } from './WordPictureLayoutDialog.tsx'
+import { wordPicturePreview } from './wordPicturePreview.ts'
 import type { WordPictureLayout, WordPictureTarget } from './wordPictureLayout.ts'
 import { WordReviewPanel, type CommentDraft, type ReviewAction, type ReviewLocation } from './WordReviewPanel.tsx'
 import { wordReviewAnchors } from './wordReviewAnchors.ts'
@@ -484,7 +485,7 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
     && (session.scope === 'read' || wordPages)
   const readOnly = editingBlocked || wordPreview
   const editor = useEditor({
-    extensions: [...schemaExtensions.map(extension => extension.name === 'hcdOpaque' ? opaquePreviewExtension(session, locale, resources, pendingCell, session.format === 'docx' ? setWordPicture : undefined, session.format === 'docx' ? (target, layout) => wordPictureMove.current(target, layout) : undefined) : extension), wordOfficeExtension, Selection.configure({ className: 'hcd-inactive-selection' }), wordPresentation, boundedCollaboration({ can: direction => historyBridge.current.can(direction), travel: direction => historyBridge.current.travel(direction), edited: () => historyBridge.current.edited() }).configure({ document: ydoc }),
+    extensions: [...schemaExtensions.map(extension => extension.name === 'hcdOpaque' ? opaquePreviewExtension(session, locale, resources, pendingCell, session.format === 'docx' ? setWordPicture : undefined, session.format === 'docx' ? (target, layout) => wordPictureMove.current(target, layout) : undefined) : extension), wordOfficeExtension, Selection.configure({ className: 'hcd-inactive-selection' }), wordPresentation, wordPicturePreview, boundedCollaboration({ can: direction => historyBridge.current.can(direction), travel: direction => historyBridge.current.travel(direction), edited: () => historyBridge.current.edited() }).configure({ document: ydoc }),
       CollaborationCaret.configure({ provider, user: localUser, render: user => {
         const cursor = document.createElement('span')
         const samePerson = user.id === localUser.id
@@ -741,21 +742,35 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
     setError('')
     try {
       const version = localEdits.current
-      const checkpoint = await collaborationCheckpoint(provider)
-      if (localEdits.current === version) checkpointedEdits.current = version
-      const latest = await (await api(session, `/nodes/${encodeURIComponent(target.nodeId)}`)).json() as { revision: number; visualHash?: string }
-      if (latest.revision < checkpoint || latest.visualHash !== target.visualHash) throw new Error('图片版式已变化，请重新打开图片设置。')
-      const saved = await (await api(session, '/node-patch', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-HCD-Collaboration-Epoch': String(session.collaborationEpoch ?? 0) },
-        body: JSON.stringify({
-          schemaVersion: 'hcd-patch/57', documentId: session.documentId, patchId: crypto.randomUUID(), baseRevision: latest.revision,
-          operations: [{ op: 'docx.picture.layout', nodeId: target.nodeId, layout, precondition: { visualHash: target.visualHash } }],
-        }),
-      })).json() as { revision: number }
-      const access = await (await api(session, '/auth')).json() as { collaborationEpoch: number }
-      setRevision(saved.revision)
+      async function submit(baseRevision: number) {
+        return (await api(session, '/node-patch', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-HCD-Collaboration-Epoch': String(session.collaborationEpoch ?? 0) },
+          body: JSON.stringify({
+            schemaVersion: 'hcd-patch/57', documentId: session.documentId, patchId: crypto.randomUUID(), baseRevision,
+            operations: [{ op: 'docx.picture.layout', nodeId: target.nodeId, layout, precondition: { visualHash: target.visualHash } }],
+          }),
+        })).json() as Promise<{ revision: number }>
+      }
+      let saved
+      // The write endpoint checks the current room, revision and visual hash.
+      // A synchronized drag needs a single write before refreshing the view.
+      if (revision !== null && provider.isSynced && !provider.hasUnsyncedChanges && checkpointedEdits.current === version) {
+        try { saved = await submit(revision) }
+        catch (cause) { if (!(cause instanceof ApiResponseError) || cause.status !== 409) throw cause }
+      }
+      if (!saved) {
+        const checkpoint = await collaborationCheckpoint(provider)
+        if (localEdits.current === version) checkpointedEdits.current = version
+        saved = await submit(checkpoint)
+      }
+      setRevision(previous => Math.max(previous ?? 0, saved.revision))
       setStatus('已保存')
-      onEpochChange?.(access.collaborationEpoch)
+      if (onEpochChange) {
+        try {
+          const access = await (await api(session, '/auth')).json() as { collaborationEpoch: number }
+          onEpochChange(access.collaborationEpoch)
+        } catch { setStatus('正在重新连接') }
+      }
     } finally {
       tableBusyRef.current = false
       setTableBusy(false)

@@ -1,4 +1,6 @@
 import { WORD_PICTURE_SELECTOR, wordPictureTarget, type WordPictureLayout, type WordPictureTarget } from './wordPictureLayout.ts'
+import { createWordPicturePreview } from './wordPicturePreview.ts'
+import type { Editor } from '@tiptap/core'
 
 const paragraphSelector = 'p[data-hcd-block-id],h1[data-hcd-block-id],h2[data-hcd-block-id],h3[data-hcd-block-id],h4[data-hcd-block-id],h5[data-hcd-block-id],h6[data-hcd-block-id],p.hcd-paragraph'
 const emuPerPixel = 9525
@@ -86,24 +88,32 @@ function inlineEdge(paragraph: HTMLElement, point: Point) {
 
 export function bindWordPictureDrag(
   content: HTMLElement,
-  editor: HTMLElement,
+  tiptap: Editor,
   editable: () => boolean,
   save: (target: WordPictureTarget, layout: WordPictureLayout) => Promise<void>,
 ) {
+  const editor = tiptap.view.dom
   const doc = content.ownerDocument
   const host = editor.ownerDocument
   const lifecycle = new AbortController()
-  let drag: { pointerId: number; control: HTMLElement; start: Point; box: ReturnType<typeof screenBox>; image: HTMLImageElement; target: WordPictureTarget; preview?: HTMLDivElement; caret?: HTMLDivElement } | null = null
+  let drag: {
+    pointerId: number; control: HTMLElement; start: Point; box: ReturnType<typeof screenBox>
+    image: HTMLImageElement; target: WordPictureTarget; preview?: HTMLDivElement; caret?: HTMLDivElement
+    placement?: ReturnType<typeof createWordPicturePreview>; point?: Point; painted?: Point; frame?: number
+    layout?: WordPictureLayout | null
+  } | null = null
   let swallowClick = false
 
   function finish(keepPreview = false) {
     if (!drag) return
-    const { control, pointerId, image, preview, caret } = drag
+    const { control, pointerId, preview, caret, placement, frame } = drag
     drag = null
+    if (frame !== undefined) cancelAnimationFrame(frame)
     if (control.hasPointerCapture(pointerId)) control.releasePointerCapture(pointerId)
     if (!keepPreview) {
       preview?.remove()
-      delete image.dataset.hcdPictureDragging
+      placement?.dispose()
+      delete editor.dataset.wordPictureMoving
     }
     caret?.remove()
   }
@@ -124,14 +134,14 @@ export function bindWordPictureDrag(
     event.preventDefault()
   }
 
-  function motion(event: PointerEvent) {
-    if (!drag || drag.pointerId !== event.pointerId) return null
-    const point = asScreenPoint(event.currentTarget as Document, event.clientX, event.clientY)
+  function motion(point: Point) {
+    if (!drag) return null
     const dx = point.x - drag.start.x, dy = point.y - drag.start.y
     if (!drag.preview && Math.hypot(dx, dy) < 5) return null
     if (!drag.preview) {
       swallowClick = true
-      drag.image.dataset.hcdPictureDragging = 'true'
+      editor.dataset.wordPictureMoving = 'true'
+      drag.placement = createWordPicturePreview(tiptap, drag.image)
       drag.preview = host.createElement('div')
       drag.preview.className = 'word-picture-drag-preview'
       drag.preview.setAttribute('aria-hidden', 'true')
@@ -151,8 +161,9 @@ export function bindWordPictureDrag(
     const pointedParagraph = dropParagraph(editor, point)
     const to = pointedParagraph && (dropParagraph(editor, dropAt) ?? pointedParagraph)
     drag.preview.dataset.validDrop = String(!!to)
-    event.preventDefault()
     if (!to) {
+      drag.placement?.clearPosition()
+      drag.preview.style.visibility = ''
       drag.caret?.remove()
       drag.caret = undefined
       return null
@@ -166,25 +177,42 @@ export function bindWordPictureDrag(
         host.body.append(drag.caret)
       }
       Object.assign(drag.caret.style, { left: `${marker.left}px`, top: `${marker.top}px`, height: `${marker.height}px` })
-      return { wrap, anchor: { paragraphId: to.id, edge } } satisfies WordPictureLayout
+      const layout = { wrap, anchor: { paragraphId: to.id, edge } } satisfies WordPictureLayout
+      drag.preview.style.visibility = drag.placement?.show(to.paragraph, layout) ? 'hidden' : ''
+      return layout
     }
     const box = screenBox(to.paragraph)
     const scale = box.width / (to.paragraph.offsetWidth || box.width) || 1
     const indent = parseFloat(to.paragraph.ownerDocument.defaultView!.getComputedStyle(to.paragraph).marginLeft) || 0
     const toEmu = (value: number) => Math.round(Math.max(-25_400_000, Math.min(25_400_000, value * emuPerPixel)))
     const { horizontalAlignment: _alignment, ...prior } = drag.target.savedLayout ?? { wrap }
-    return {
+    const layout = {
       ...prior, wrap,
       horizontalOffsetEmu: toEmu((left - box.left) / scale + indent),
       verticalOffsetEmu: toEmu((top - box.top) / scale),
       anchor: { paragraphId: to.id, edge: 'start' },
     } satisfies WordPictureLayout
+    drag.preview.style.visibility = drag.placement?.show(to.paragraph, layout) ? 'hidden' : ''
+    return layout
+  }
+
+  function pointerMove(event: PointerEvent) {
+    const now = drag
+    if (!now || now.pointerId !== event.pointerId) return
+    now.point = asScreenPoint(event.currentTarget as Document, event.clientX, event.clientY)
+    if (now.frame === undefined) now.frame = requestAnimationFrame(() => {
+      now.frame = undefined
+      now.painted = now.point
+      if (drag === now && now.point) now.layout = motion(now.point)
+    })
+    event.preventDefault()
   }
 
   function pointerUp(event: PointerEvent) {
     if (!drag || drag.pointerId !== event.pointerId) return
-    const { target, image, preview, caret } = drag
-    const layout = preview && motion(event)
+    const point = asScreenPoint(event.currentTarget as Document, event.clientX, event.clientY)
+    const layout = drag.painted?.x === point.x && drag.painted.y === point.y ? drag.layout : motion(point)
+    const { target, preview, caret, placement } = drag
     if (!preview || !layout || !editable()) {
       finish()
       return
@@ -201,30 +229,41 @@ export function bindWordPictureDrag(
       const current = screenBox(editor)
       preview.style.left = `${left + current.left - origin.left}px`
       preview.style.top = `${top + current.top - origin.top}px`
+      preview.style.visibility = placement?.image()?.isConnected ? 'hidden' : ''
     }
+    const observer = new MutationObserver(reposition)
+    let timeout: ReturnType<typeof setTimeout> | undefined
     const cleanup = () => {
-      clearTimeout(timer)
+      clearTimeout(timeout)
+      observer.disconnect()
       host.removeEventListener('scroll', reposition, true)
       host.removeEventListener('hcd-word-picture-rendered', painted)
-      delete image.dataset.hcdPictureDragging
+      placement?.dispose()
+      delete editor.dataset.wordPictureMoving
       preview.remove()
     }
     const painted = (event: Event) => {
       const { nodeId, visualHash } = (event as CustomEvent<WordPictureTarget>).detail
       if (nodeId === target.nodeId && visualHash !== target.visualHash) cleanup()
     }
-    // Leave the image at the drop point while the collaboration session
-    // reconnects and renders the new revision.
-    const timer = setTimeout(cleanup, 12000)
+    // Keep the reflowed paragraph visible until its saved revision arrives.
+    // Only use the floating image if reconciliation replaces its paragraph.
+    observer.observe(editor, { childList: true, subtree: true })
+    const paintedImage = placement?.image()
+    if (paintedImage && paintedImage.ownerDocument !== host) {
+      observer.observe(paintedImage.ownerDocument.body, { childList: true, subtree: true })
+    }
     host.addEventListener('scroll', reposition, true)
     host.addEventListener('hcd-word-picture-rendered', painted)
-    void save(target, layout).catch(cleanup)
+    void save(target, layout).then(() => {
+      if (preview.isConnected) timeout = setTimeout(cleanup, 12000)
+    }, cleanup)
   }
 
   const options = { signal: lifecycle.signal, capture: true }
   doc.addEventListener('pointerdown', pointerDown, options)
   for (const owner of new Set([doc, host])) {
-    owner.addEventListener('pointermove', motion, options)
+    owner.addEventListener('pointermove', pointerMove, options)
     owner.addEventListener('pointerup', pointerUp, options)
     owner.addEventListener('pointercancel', () => finish(), options)
     owner.addEventListener('lostpointercapture', () => finish(), options)
