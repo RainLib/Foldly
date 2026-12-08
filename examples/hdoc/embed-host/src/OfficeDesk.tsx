@@ -122,6 +122,7 @@ function DeskWorkspace({ account }: { account: Account }) {
     }
   }, [])
   const { preference, theme, setPreference } = useAppearance()
+  const [presenceContainer, setPresenceContainer] = useState<HTMLDivElement | null>(null)
   const desktop = account.workspace.mode === 'desktop'
   const ThemeIcon = preference === 'system' ? Monitor : theme === 'dark' ? Moon : Sun
   const key =
@@ -619,6 +620,7 @@ function DeskWorkspace({ account }: { account: Account }) {
             <ChevronDown size={15} />
           </button>
         </div>
+        {!desktop && <div className="desk-collaborator-slot" ref={setPresenceContainer} />}
         <label className="desk-appearance" title="界面主题">
           <ThemeIcon size={16} aria-hidden="true" />
           <select aria-label="界面主题" value={preference} onChange={event => setPreference(event.target.value as Appearance)}>
@@ -785,6 +787,7 @@ function DeskWorkspace({ account }: { account: Account }) {
               committedRevision={heads.get(f.id)}
               account={account}
               visible={layout.active === f.id}
+              presenceContainer={presenceContainer}
               onState={publish}
               onSpecRewrite={rewriteSentence}
             />

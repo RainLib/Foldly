@@ -84,6 +84,14 @@ body:has(.office-desk) {
   position: relative;
   z-index: 6;
 }
+.desk-collaborator-slot { flex: none; }
+.desk-collaborator-slot:empty { display: none; }
+.office-desk .desk-collaborator-slot .hcd-host-presence {
+  --surface: var(--desk-surface);
+  --ink: var(--desk-ink);
+  --muted: var(--desk-muted);
+  --line: var(--desk-line);
+}
 .desk-brand > svg {
   color: var(--desk-ink);
 }
@@ -1481,6 +1489,7 @@ body:has(.office-desk) {
     gap: 3px;
     padding: 0 7px;
   }
+  .desk-collaborator-slot .presence summary > span:last-child { display: none; }
   .desk-global-toggle {
     padding: 4px 6px !important;
   }
@@ -1492,6 +1501,13 @@ body:has(.office-desk) {
 @media (max-width: 580px) {
   .office-desk {
     --desk-gutter: 8px;
+  }
+  .desk-chrome .desk-collaborator-slot .hcd-host-presence details.presence {
+    position: static;
+  }
+  .desk-chrome .desk-collaborator-slot .hcd-host-presence .presence-menu {
+    top: calc(100% + 6px);
+    right: 8px;
   }
   .desk-brand strong {
     display: none;

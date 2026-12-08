@@ -30,11 +30,12 @@ export const DeskPane = forwardRef<
     account: Account
     committedRevision?: number
     visible: boolean
+    presenceContainer: HTMLElement | null
     onSpecRewrite: (id: string, selection: HcdEmbedSelection) => void
     onState: (id: string, state: PaneState) => void
   }
 >(function DeskPane(
-  { file, account, visible, onState, onSpecRewrite, committedRevision },
+  { file, account, visible, presenceContainer, onState, onSpecRewrite, committedRevision },
   ref,
 ) {
   const { theme } = useAppearance()
@@ -105,6 +106,7 @@ export const DeskPane = forwardRef<
           chatPanel={false}
           canvasLayout="fill"
           integratedToolbar
+          presenceContainer={visible ? presenceContainer : null}
           onPreparationChange={register}
           onSelectionChange={report}
           onSpecRewriteRequest={account.workspace.selectionMcp && file.canDelegateSelection ? async target => {

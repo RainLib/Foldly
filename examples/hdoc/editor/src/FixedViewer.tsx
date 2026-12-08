@@ -34,7 +34,7 @@ import { permits } from './HostIntegration.tsx'
 import { hasThemeRegion, loadTheme, themeFontOptions, themeFontPatch, type ThemeFontOption } from './themeCss.ts'
 import { FixedTextBoxEditor } from './FixedTextBoxEditor.tsx'
 import { FixedPreviewFrame } from './FixedPreviewFrame.tsx'
-import { EditorHeader, EditorStatusbar, ContentToolbar, CollapseOutlineIcon, CollapseSidebarIcon } from './EditorChrome.tsx'
+import { EditorHeader, EditorStatusbar, ContentToolbar, CollapseOutlineIcon, CollapseSidebarIcon, HostedCollaboratorPresence } from './EditorChrome.tsx'
 import { DocumentSearch, type SearchHit, type SearchResult } from './DocumentSearch.tsx'
 import { useEmbeddedSearchLocation } from './EmbeddedWorkspace'
 import { readLayout, saveLayout, type LayoutPreferences } from './editorLayout.ts'
@@ -1533,8 +1533,10 @@ export function FixedViewer({ session, onClose, embedded }: { session: Session; 
   const play = session.format==='pptx' && <button className="slide-play" disabled={!currentSlide || saving || historyBusy}
     aria-label={localizeSource(locale,'从当前页放映')} title={localizeSource(locale,'从当前页放映')}
     onClick={async()=>{if(currentSlide && await saveBeforeExport()!==null) setPresenting(currentSlide.chunkId)}}><Presentation size={16}/><LocalText source="放映"/></button>
-  const fileHeader = <EditorHeader session={session} revision={displayedRevision} status={status} onClose={() => void closeEditor()} onSearch={() => setSearchOpen(true)} focused={focused} onFocus={() => setFocused(value => !value)} beforeExport={saveBeforeExport} presence={layout.showCollaborators ? collaboration.avatars : null} />
+  const collaboratorPresence = layout.showCollaborators ? collaboration.avatars : null
+  const fileHeader = <EditorHeader session={session} revision={displayedRevision} status={status} onClose={() => void closeEditor()} onSearch={() => setSearchOpen(true)} focused={focused} onFocus={() => setFocused(value => !value)} beforeExport={saveBeforeExport} presence={collaboratorPresence} />
   return <div data-format={session.format} data-document-scope={session.scope} data-hcd-history={historical ? 'true' : undefined} className={`workspace semantic-workspace fixed-workspace ${embedded ? 'embedded' : ''} ${layout.compact ? 'compact-header' : ''} ${layout.showOutline && !focused ? '' : 'outline-hidden'} ${(rightPanel || panelOpen) && !focused ? '' : 'right-hidden'} ${focused ? 'focus-mode' : ''}`}>
+    <HostedCollaboratorPresence>{collaboratorPresence}</HostedCollaboratorPresence>
     {shown && <SlideShow key={shown.chunkId} index={showIndex} total={deckFullyLoaded?slidePages.length:null} preview={previews[shown.sequence]}
       transition={officeSnapshot?.slides.find(slide => slide.chunkId === shown.chunkId)?.transition} hasNext={showIndex+1<slidePages.length || !deckFullyLoaded} next={()=>void advanceSlide()} previous={()=>setPresenting(slidePages[Math.max(0,showIndex-1)].chunkId)} close={()=>setPresenting(null)}/>}
     {animationDraft && <PptxAnimations draft={animationDraft} close={() => setAnimationDraft(null)}

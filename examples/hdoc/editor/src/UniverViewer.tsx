@@ -26,7 +26,7 @@ import { editedInlineRuns, inheritInlineRuns, validateInlineRuns, type XlsxInlin
 import { ServiceGridClient } from './ServiceGridClient.ts'
 import { restoreGridTabView, trackGridTabView } from './gridTabState.ts'
 import type { CalculationResult } from './capabilities.ts'
-import { EditorHeader, EditorStatusbar, ContentToolbar, CollapseSidebarIcon } from './EditorChrome.tsx'
+import { EditorHeader, EditorStatusbar, ContentToolbar, CollapseSidebarIcon, HostedCollaboratorPresence } from './EditorChrome.tsx'
 import { ContextMenu, type MenuAction } from './ContextMenu.tsx'
 import { DocumentSearch, type SearchHit, type SearchResult } from './DocumentSearch.tsx'
 import { readLayout, saveLayout, type LayoutPreferences } from './editorLayout.ts'
@@ -1945,8 +1945,10 @@ export function UniverViewer({ session, onClose, embedded }: { session: Session;
     activeSheetId, selectedGridCell.getRow(), selectedGridCell.getColumn(),
   ))
   const formulaDisabled = revision === null || !editing || restoringInput || !!batchInput || locatingResource || isPivotSelection
-  const fileHeader = <EditorHeader activeSheetName={exportSheetName} session={session} revision={revision} status={headerStatus} onClose={onClose} onSearch={() => setSearchOpen(true)} focused={focused} onFocus={() => setFocused(value => !value)} presence={layout.showCollaborators ? collaboration.avatars : null} />
+  const collaboratorPresence = layout.showCollaborators ? collaboration.avatars : null
+  const fileHeader = <EditorHeader activeSheetName={exportSheetName} session={session} revision={revision} status={headerStatus} onClose={onClose} onSearch={() => setSearchOpen(true)} focused={focused} onFocus={() => setFocused(value => !value)} presence={collaboratorPresence} />
   return <div data-document-scope={session.scope} className={`workspace semantic-workspace univer-workspace ${embedded ? 'embedded' : ''} ${layout.compact ? 'compact-header' : ''} ${layout.showOutline && !focused ? '' : 'outline-hidden'} ${(!panelOpen && !settingsOpen && activeTab !== 'revisions') || focused ? 'right-hidden' : ''} ${focused ? 'focus-mode' : ''}`}>
+    <HostedCollaboratorPresence>{collaboratorPresence}</HostedCollaboratorPresence>
     {themeCss && <style>{themeCss}</style>}
     {deletionPrompt && <div className="hcd-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) answerDeletion(false) }}>
       <div className="hcd-dialog" role="dialog" aria-modal="true" aria-label={localizeSource(locale, "确认删除")} onKeyDown={event => { if (event.key === 'Escape') answerDeletion(false) }}>

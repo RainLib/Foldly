@@ -178,6 +178,15 @@ try {
   assert.equal(new URL(session.collabUrl, base).searchParams.get("document"), session.documentId);
   const [author, observer] = await Promise.all([open(admin, file), open(peer, file, true)]);
   assert.equal([...author.sockets][0], [...observer.sockets][0]);
+  const standaloneAvatars = author.page.locator(".editor-header .presence-avatars .avatar");
+  const workbenchAvatars = observer.page.locator(".desk-chrome .presence-avatars .avatar");
+  await expect(standaloneAvatars).toHaveCount(2, wait);
+  await expect(workbenchAvatars).toHaveCount(2, wait);
+  await expect(workbenchAvatars.last()).toBeVisible(wait);
+  await observer.page.getByRole("tab", { name: "首页", exact: true }).click();
+  await expect(workbenchAvatars).toHaveCount(0, wait);
+  await observer.page.getByRole("tab", { name: file.name, exact: true }).click();
+  await expect(workbenchAvatars).toHaveCount(2, wait);
   const otherDocument = new URL([...author.sockets][0]);
   otherDocument.searchParams.set("document", "different-document");
   assert.equal(await author.page.evaluate(url => new Promise<boolean>(resolve => {

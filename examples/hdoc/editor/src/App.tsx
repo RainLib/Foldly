@@ -29,7 +29,7 @@ import { api, type Session } from './api.ts'
 import { loadTheme, type ThemeFace } from './themeCss.ts'
 import { BlockFontPicker } from './BlockFontPicker.tsx'
 import { FixedViewer } from './FixedViewer.tsx'
-import { EditorHeader, EditorStatusbar, ContentToolbar, CollapseSidebarIcon } from './EditorChrome.tsx'
+import { EditorHeader, EditorStatusbar, ContentToolbar, CollapseSidebarIcon, HostedCollaboratorPresence } from './EditorChrome.tsx'
 import { DocumentSearch, type SearchHit, type SearchResult } from './DocumentSearch.tsx'
 import { readLayout, saveLayout, type LayoutPreferences } from './editorLayout.ts'
 import { ErrorToast } from './ErrorToast.tsx'
@@ -1280,9 +1280,28 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
   useWorkflowPreparation(session, prepareEdit, !session.hideNativeChat || documentViewReady)
   const marginReview = !panelOpen && !focused && !historyActive && rightPanel === 'word-review' && session.format === 'docx'
   const dockedRightOpen = !focused && (panelOpen || !!rightPanel && !marginReview)
+  const collaboratorPresence = layout.showCollaborators && (
+    <details className="presence">
+      <summary aria-label={`${localizeSource(locale, "在线协作者")} · ${presence.length}`}>
+        <span className="presence-avatars">{presence.slice(0, 3).map(user =>
+          <span key={user.id} className="avatar" title={user.name} style={{ background: user.color }}>{user.name.slice(0, 1)}</span>
+        )}</span>
+        <span>{presence.length} <LocalText source=" 人在线" /></span>
+      </summary>
+      <div className="presence-menu">
+        <strong><LocalText source="在线协作者" /></strong>
+        {presence.map(user => <div key={user.id} className="presence-person">
+          <span className="avatar" style={{ background: user.color }}>{user.name.slice(0, 1)}</span>
+          <span>{user.name}{user.id === localUser.id ? localizeSource(locale, '（你）') : ''}</span>
+          {user.connections > 1 && <small>{user.connections} <LocalText source=" 个窗口" /></small>}
+        </div>)}
+      </div>
+    </details>
+  )
   const fileHeader = <EditorHeader session={session} revision={selectedRevision ?? revision} status={historyActive ? '历史只读' : status} onClose={onClose} onSearch={() => setSearchOpen(true)} focused={focused} onFocus={() => setFocused(value => !value)} beforeExport={historyActive ? async () => selectedRevision : save}
-      presence={layout.showCollaborators && <details className="presence"><summary aria-label={`${localizeSource(locale, "在线协作者")} · ${presence.length}`}><span className="presence-avatars">{presence.slice(0, 3).map(user => <span key={user.id} className="avatar" title={user.name} style={{ background: user.color }}>{user.name.slice(0, 1)}</span>)}</span><span>{presence.length} <LocalText source={" 人在线"} /></span></summary><div className="presence-menu"><strong><LocalText source={"在线协作者"} /></strong>{presence.map(user => <div key={user.id} className="presence-person"><span className="avatar" style={{ background: user.color }}>{user.name.slice(0, 1)}</span><span>{user.name}{user.id === localUser.id ? localizeSource(locale, '（你）') : ''}</span>{user.connections > 1 && <small>{user.connections} <LocalText source={" 个窗口"} /></small>}</div>)}</div></details>} />
+      presence={collaboratorPresence} />
   return <div data-format={session.format} data-document-scope={session.scope} data-hcd-history={historyActive ? 'true' : undefined} className={`workspace semantic-workspace ${embedded ? 'embedded' : ''} ${layout.compact ? 'compact-header' : ''} ${layout.showOutline && !focused ? '' : 'outline-hidden'} ${dockedRightOpen ? '' : 'right-hidden'} ${focused ? 'focus-mode' : ''}`}>
+    <HostedCollaboratorPresence>{collaboratorPresence}</HostedCollaboratorPresence>
     {!session.integratedToolbar && layout.showHeader && fileHeader}
     {session.integratedToolbar && focused && <button className="integrated-exit-focus" onClick={() => setFocused(false)}><LocalText source="退出专注模式" /></button>}
     <DocumentSearch open={searchOpen} onOpen={() => setSearchOpen(true)} onClose={() => setSearchOpen(false)} search={searchContent} onSelect={navigateSearch} onReplace={readOnly || historyActive ? undefined : replaceContent} refreshKey={`${searchVersion}:${selectedRevision ?? 'current'}:${historyLoading}`} />

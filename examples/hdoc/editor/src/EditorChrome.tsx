@@ -1,15 +1,28 @@
 import { DocumentVisitorIdentity, ShareControl } from './DocumentSharing.tsx'
-import { AppearanceSelect } from './Appearance.tsx'
+import { AppearanceSelect, useAppearance } from './Appearance.tsx'
 import { ZoomControls } from './CanvasZoom.tsx'
 import { useI18n } from './i18n.tsx'
 import { LocalText, localizeDynamic, localizeSource } from './sourceLocale.tsx'
-import type { ReactNode } from 'react'
+import { createContext, useContext, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { ArrowLeft, Check, ChevronDown, ChevronUp, Eye, Maximize2, Minimize2, MoreHorizontal, PanelLeftClose, PanelRightClose, Search } from 'lucide-react'
 import { ExportControl } from './ExportControl.tsx'
 import type { Session } from './api.ts'
 import { HostPublicationControl, permits, useHostPolicy } from './HostIntegration.tsx'
 
 export type EditorTab = 'home' | 'insert' | 'view' | 'review' | 'revisions' | 'format' | 'sheet' | 'data' | 'animation' | 'transition' | 'layout' | 'references' | 'formula' | 'design' | 'show' | 'pages' | 'ocr'
+
+export const CollaboratorPresenceContainer = createContext<HTMLElement | null>(null)
+
+export function HostedCollaboratorPresence({ children }: { children: ReactNode }) {
+  const container = useContext(CollaboratorPresenceContainer)
+  const { theme } = useAppearance()
+  if (!container || !children) return null
+  return createPortal(
+    <div className="hcd-surface hcd-host-presence" data-theme={theme}>{children}</div>,
+    container,
+  )
+}
 
 export function FileActionsMenu({ children }: { children: ReactNode }) {
   const { locale } = useI18n()
@@ -28,9 +41,10 @@ export function EditorHeader({ session, revision, status, onClose, onSearch, bef
   focused: boolean; onFocus: () => void
 }) {
   const { locale } = useI18n()
+  const presenceContainer = useContext(CollaboratorPresenceContainer)
   const headerStatus = status === '只读' ? '已打开' : status === '历史只读' ? '历史版本' : status
   const integrated = session.integratedToolbar
-  const actions = <div className="header-actions">{presence}<ShareControl /><AppearanceSelect />
+  const actions = <div className="header-actions">{!presenceContainer && presence}<ShareControl /><AppearanceSelect />
       <HostPublicationControl session={session} revision={revision} beforeSave={beforeExport} />
       {!integrated && <button className="icon-button search-trigger" aria-label={localizeSource(locale, '搜索文档')} title={localizeSource(locale, '查找全文 · ⌘/Ctrl+F')} onClick={onSearch}><Search size={18} /></button>}
       <button className="icon-button focus-trigger" aria-pressed={focused} aria-label={localizeSource(locale, focused ? '退出专注模式' : '专注模式')} title={localizeSource(locale, focused ? '退出专注模式' : '专注模式')} onClick={onFocus}>{focused ? <Minimize2 size={17} /> : <Maximize2 size={17} />}</button>
