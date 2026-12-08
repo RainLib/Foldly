@@ -31,13 +31,13 @@ pub use theme_fonts::{
 };
 pub use xlsx::grid_filter::verify_xlsx_filter_source;
 
-/// Restore DrawingML list labels in the preview of an existing presentation.
-pub fn pptx_list_preview(
+/// Restore DrawingML presentation details in chunks from an earlier renderer.
+pub fn pptx_slide_preview(
     source: &Path,
     html: &str,
     entries: &[hcd_core::NodeMapEntry],
 ) -> Result<Option<String>, HcdError> {
-    pptx::lists::preview(source, html, entries)
+    pptx::presentation::preview(source, html, entries)
 }
 
 /// Expand presentation-only Markdown features without changing canonical HCD.

@@ -6,6 +6,8 @@ pub(crate) mod groups;
 mod inheritance;
 pub(crate) mod lists;
 mod master_text;
+mod pictures;
+pub(crate) mod presentation;
 
 use crate::common::{
     append_control_children, attribute, base_manifest, checked_attribute,

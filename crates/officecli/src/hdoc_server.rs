@@ -2746,15 +2746,15 @@ async fn chunk(
     let presentation_html = if manifest.source.format == "pptx" {
         let source = state.root.join("sources").join(format!("{id}.pptx"));
         if source.is_file() {
-            hcd_formats::pptx_list_preview(&source, &html, &map.entries)
-                .unwrap_or_default()
+            hcd_formats::pptx_slide_preview(&source, &html, &map.entries).unwrap_or_default()
         } else {
             None
         }
     } else {
         None
     };
-    let mut response = json!({"revision": revision, "descriptor": descriptor, "html": html, "map": map});
+    let mut response =
+        json!({"revision": revision, "descriptor": descriptor, "html": html, "map": map});
     if let Some(preview) = presentation_html {
         response["presentationHtml"] = json!(preview);
     }

@@ -1,38 +1,31 @@
-use crate::common::{escape_text, package_error, MAX_CONTROL_BYTES};
+use crate::common::escape_text;
 use handler_common::numbering::drawingml_number;
 use hcd_core::{HcdError, NodeMapEntry, MAX_CHUNK_BYTES};
 use oxml::{namespace::A as DML, StreamingOxmlArchive};
 use roxmltree::{Document, Node};
-use std::{collections::HashMap, io::Read, path::Path};
+use std::collections::HashMap;
 
 const MARKER: &str = "hcd-slide-list-marker";
 
 pub(super) type Markers = HashMap<u64, String>;
 
 pub(super) fn read(archive: &mut StreamingOxmlArchive, part: &str) -> Result<Markers, HcdError> {
-    if !archive.contains(part) {
+    let Some(xml) = super::design::xml_part(archive, part)? else {
+        return Ok(Markers::new());
+    };
+    if !xml.contains("buAutoNum") && !xml.contains("buChar") {
         return Ok(Markers::new());
     }
-    let data = archive
-        .with_part(part, |source| {
-            let mut data = Vec::new();
-            source.take(MAX_CONTROL_BYTES + 1).read_to_end(&mut data)?;
-            Ok(data)
-        })
-        .map_err(package_error)?;
-    if data.len() as u64 > MAX_CONTROL_BYTES {
-        return Ok(Markers::new());
-    }
-    Ok(std::str::from_utf8(&data).map_or_else(|_| Markers::new(), parse))
+    Ok(Document::parse(&xml)
+        .map(|document| parse(&document))
+        .unwrap_or_default())
 }
 
-fn parse(source: &str) -> Markers {
-    if !source.contains("buAutoNum") && !source.contains("buChar") {
-        return Markers::new();
-    }
-    let Ok(document) = Document::parse(source) else {
-        return Markers::new();
-    };
+pub(super) fn needs_preview(html: &str) -> bool {
+    html.contains("<p class=\"hcd-slide-text\"") && !html.contains(MARKER)
+}
+
+pub(super) fn parse(document: &Document<'_>) -> Markers {
     // Match the streaming importer's local-name ordinals, including empty text
     // elements and text outside the paragraph's editable runs.
     let ordinals: HashMap<_, _> = document
@@ -176,24 +169,6 @@ pub(super) fn decorate(html: &str, entries: &[NodeMapEntry], markers: &Markers) 
     (output.len() <= MAX_CHUNK_BYTES).then_some(output)
 }
 
-/// Restore presentation-only numbering for bundles imported before the list
-/// renderer. Neither revision content hashes nor native source nodes change.
-pub(crate) fn preview(
-    source: &Path,
-    html: &str,
-    entries: &[NodeMapEntry],
-) -> Result<Option<String>, HcdError> {
-    if !html.contains("<p class=\"hcd-slide-text\"") || html.contains(MARKER) {
-        return Ok(None);
-    }
-    let Some(anchor) = entries.iter().find(|entry| !entry.source.created_in_hcd) else {
-        return Ok(None);
-    };
-    let part = &anchor.source.part;
-    let mut archive = StreamingOxmlArchive::open(source).map_err(package_error)?;
-    Ok(decorate(html, entries, &read(&mut archive, part)?))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,7 +185,7 @@ mod tests {
           </p:txBody><p:txBody><a:p><a:pPr><a:buChar char="•"/></a:pPr><a:r><a:t>different shape</a:t></a:r></a:p></p:txBody>
           </p:sld>"#;
         assert_eq!(
-            parse(xml),
+            parse(&Document::parse(xml).unwrap()),
             HashMap::from([
                 (1, "3.".into()),
                 (2, "3.".into()),
