@@ -243,6 +243,37 @@ test('restoring an older drawing draft keeps the saved object and commits its re
   expect(current.scene.elements.find((element: { id: string }) => element.id === remaining.id)).toMatchObject(remaining)
 })
 
+test('a peer commit does not interrupt a stroke that is still being drawn', async ({ page }) => {
+  await open(page, 'drawing-peer')
+  const before = await read()
+  const previousIds = new Set(before.scene.elements.map((el: { id: string }) => el.id))
+  const peerId = randomUUID()
+  const bounds = (await page.locator('canvas.interactive').boundingBox())!
+  const x = bounds.x + 330, y = bounds.y + 395
+  await page.getByRole('button', { name: '画笔', exact: true }).click()
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  try {
+    await page.mouse.move(x + 85, y + 45, { steps: 9 })
+    const response = await request('/canvas/patch', { method: 'POST', body: JSON.stringify(batch(before.revision, [
+      { op: 'element.add', element: { id: peerId, type: 'rectangle', x: 970, y: 480, width: 130, height: 85 } },
+    ])) }, 'rectangle-peer')
+    expect(response.status).toBe(200)
+    const receipt = await response.json()
+    await expect(page.locator('.canvas-workspace')).toHaveAttribute('data-canvas-revision', String(receipt.revision))
+    await page.mouse.move(x + 210, y - 40, { steps: 10 })
+    await page.mouse.move(x + 355, y + 60, { steps: 12 })
+  } finally {
+    await page.mouse.up()
+  }
+  await expect.poll(async () => (await read()).scene.elements.find((el: { id: string; type: string; isDeleted?: boolean }) =>
+    !previousIds.has(el.id) && el.type === 'freedraw' && !el.isDeleted)?.width, { timeout: 7_000 }).toBeGreaterThan(300)
+  const after = await read()
+  expect(after.scene.elements.find((el: { id: string }) => el.id === peerId)?.isDeleted).not.toBe(true)
+  expect(after.scene.elements.filter((el: { id: string; type: string; isDeleted?: boolean }) =>
+    !previousIds.has(el.id) && el.type === 'freedraw' && !el.isDeleted)).toHaveLength(1)
+})
+
 test('two live users and an AI edit the same board without overwriting independent changes',async({browser},info)=>{
   const first=await browser.newContext(),second=await browser.newContext()
   const alice=await first.newPage(),bob=await second.newPage()

@@ -118,6 +118,12 @@ export function CanvasWorkspace({ session, onClose }: { session: Session; onClos
   const connection = useRef<CanvasConnection | null>(null)
   const lastUI = useRef<CanvasElement[]>([]), updating = useRef(false)
   // Preview geometry belongs to the authorized viewer. Merely opening a linked
+  const drawingStroke = useRef(false)
+  const [strokeActive, setStrokeActive] = useState(false)
+  const finishStrokeFrame = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (finishStrokeFrame.current !== null) cancelAnimationFrame(finishStrokeFrame.current)
+  }, [])
   // file must not write source-dependent measurements into the shared board.
   const resourceSizes = useMemo(() => new Map<string, { key: string; width: number; height: number }>(), [session.documentId, session.token])
   const fitResource = useCallback((id: string, key: string, width: number, height: number) => {
@@ -461,7 +467,9 @@ export function CanvasWorkspace({ session, onClose }: { session: Session; onClos
     return () => clearInterval(timer)
   }, [selection])
   useEffect(() => {
-    if (!editor || !state?.scene) return
+    // Replacing Excalidraw's scene during a gesture detaches the live stroke
+    // from the native editor. Queue the latest collaborative scene until it ends.
+    if (!editor || !state?.scene || strokeActive || drawingStroke.current) return
     const scene = connection.current?.optimistic() ?? state.scene
     const files = displayedStampFiles(scene)
     const elements = nativeElements(scene.elements, true, editingMind, stampCache).map(el => {
@@ -480,7 +488,7 @@ export function CanvasWorkspace({ session, onClose }: { session: Session; onClos
     editor.addFiles(Object.values(files) as unknown as BinaryFiles[keyof BinaryFiles][])
     updating.current = false
     prepareStampPaint(scene, files, stampCache, () => setStampPaint(v => v+1))
-  }, [editor, state?.scene, editingMind, stampCache, stampPaint, resourceSizes])
+  }, [editor, state?.scene, editingMind, stampCache, stampPaint, resourceSizes, strokeActive])
   useEffect(() => {
     if (!editor) return
     const collaborators = new Map<string, Collaborator>()
@@ -537,6 +545,21 @@ export function CanvasWorkspace({ session, onClose }: { session: Session; onClos
   }, [savedView, saveView])
   const flush = async () => connection.current?.flush() ?? null
   const startDrawing = (brush:HandBrush) => {
+  const finishPointer = () => {
+    if (!drawingStroke.current) {
+      queueMicrotask(() => { void flush().catch(() => {}) })
+      return
+    }
+    if (finishStrokeFrame.current !== null) return
+    finishStrokeFrame.current = requestAnimationFrame(() => {
+      finishStrokeFrame.current = null
+      const canvas = nativeEditor.current
+      if (canvas) onChange(canvas.getSceneElementsIncludingDeleted(), canvas.getAppState(), canvas.getFiles())
+      drawingStroke.current = false
+      setStrokeActive(false)
+      void flush().catch(() => {})
+    })
+  }
     if(!editor || !canEdit) return
     setRegionSelection(null);setSelectingRegion(false)
     editor.setActiveTool({type:'freedraw'})
@@ -812,7 +835,7 @@ export function CanvasWorkspace({ session, onClose }: { session: Session; onClos
     </header>
     {(state?.error || notice) && <div role="alert" className="canvas-notice"><span>{state?.error || notice}</span>{state?.pending && <><button onClick={() => void connection.current?.retry().catch(() => {})}>重试保存</button><button onClick={() => { const scene = connection.current?.optimistic(); if (scene) download(new Blob([JSON.stringify(scene)]), '画布草稿.excalidraw') }}>下载草稿</button><button onClick={() => void connection.current?.discard().catch(error => setNotice(String(error)))}>读取协作版本</button></>}<button aria-label="关闭提示" onClick={() => setNotice('')}><X size={14} /></button></div>}
     <div className="layout editor-layout canvas-work-area">
-      <main className="content-shell canvas-surface" aria-label="自由画布" data-inspecting={showStyles} data-paper="dots" data-selected-reference={!!selectedReference}
+      <main className="content-shell canvas-surface" aria-label="自由画布" onPointerCancelCapture={() => { if (drawingStroke.current) finishPointer() }} data-inspecting={showStyles} data-paper="dots" data-selected-reference={!!selectedReference}
         style={{'--board-paper-color':paperBackground(state?.scene?.appState.viewBackgroundColor),'--board-dot-step':(16*camera.zoom*2**Math.max(0, Math.ceil(Math.log2(.5/camera.zoom))))+'px','--board-dot-x':camera.x*camera.zoom+'px','--board-dot-y':camera.y*camera.zoom+'px'} as React.CSSProperties}>
         {state?.scene && state.ready ? <Excalidraw excalidrawAPI={setEditor} initialData={initialData.current}
           onChange={onChange} theme={theme} langCode="zh-CN" name={session.title} isCollaborating viewModeEnabled={!canEdit} handleKeyboardGlobally={false}
@@ -840,8 +863,19 @@ export function CanvasWorkspace({ session, onClose }: { session: Session; onClos
           )}
           UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, saveAsImage: false, export: false } }}
           onPointerUpdate={event => connection.current?.sendPresence({ pointer: event.pointer, viewport:followingId.current?undefined:viewport.current,avatar:avatarRef.current, selectedIds: selection?.elementIds || [], preview: event.button === 'down' && selection ? editor?.getSceneElements().filter(element => selection.elementIds.includes(element.id)) as unknown as CanvasElement[] : undefined })}
-          onPointerDown={() => releaseSentence()}
-          onPointerUp={() => { queueMicrotask(() => { void flush().catch(() => {}) }) }}
+          onPointerDown={tool => {
+            releaseSentence()
+            if (tool.type === 'freedraw') {
+              // Another stroke can start before the previous pointer-up frame.
+              if (finishStrokeFrame.current !== null) {
+                cancelAnimationFrame(finishStrokeFrame.current)
+                finishStrokeFrame.current = null
+              }
+              drawingStroke.current = true
+              setStrokeActive(true)
+            }
+          }}
+          onPointerUp={finishPointer}
         >
           <MainMenu>
             {fill && <MainMenu.Group><div className="canvas-file-summary">

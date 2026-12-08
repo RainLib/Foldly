@@ -26,7 +26,11 @@ export function changesFromUI(canonical: CanvasScene, previous: readonly CanvasE
   const reordered = next.some(el => beforeUI.has(el.id) && el.id !== common[index++])
   for (const element of next) {
     const before = beforeUI.get(element.id), stored = raw.get(element.id)
-    if (!stored) { if (!element.isDeleted) operations.push({ op: 'element.add', element }); continue }
+    if (!stored) {
+      // A previous UI element may still be visible while a peer's removal is queued.
+      if (!before && !element.isDeleted) operations.push({ op: 'element.add', element })
+      continue
+    }
     if (!before) continue
     if (before === element && !reordered) continue
     const specText = isSpecText(stored)
