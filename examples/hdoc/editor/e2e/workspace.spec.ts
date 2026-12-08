@@ -3762,6 +3762,7 @@ test('PPT thumbnail hover and page menu preserve one-revision reorder and reopen
   await page.reload()
   await expect(list).toBeVisible()
   await expect(cards).toHaveCount(4)
+  await expect(list.locator('.page-thumbnail iframe').first()).toBeVisible()
   await page.setViewportSize({ width: 1440, height: 1050 })
   await open(page,'ppt-panels-read','read')
   const readOnly=page.locator('.document-tab-panel:not([hidden])')

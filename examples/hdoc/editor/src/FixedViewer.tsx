@@ -708,8 +708,6 @@ export function FixedViewer({ session, onClose, embedded }: { session: Session; 
   }, [viewRevision])
   useEffect(() => {
     if (!visibleManifest || loadedPages >= visibleManifest.indexPageCount) return
-    const marker = tail.current
-    if (!marker) return
     let live = true
     const load = (limit: number) => {
       const count = Math.min(limit, visibleManifest.indexPageCount - loadedPages)
@@ -722,10 +720,14 @@ export function FixedViewer({ session, onClose, embedded }: { session: Session; 
           setLoadedPages(previous => Math.max(previous, loadedPages + count))
         }).catch(cause => { if (live) setError(String(cause)) })
     }
-    if (hasPdfOrder) {
-      load(4)
+    // On narrow screens the slide list can open over a hidden canvas.
+    // The first index page is needed even when the canvas cannot intersect.
+    if (hasPdfOrder || (session.format === 'pptx' && loadedPages === 0)) {
+      load(hasPdfOrder ? 4 : 1)
       return () => { live = false }
     }
+    const marker = tail.current
+    if (!marker) return
     const observer = new IntersectionObserver(entries => {
       if (!entries[0].isIntersecting) return
       observer.disconnect()
@@ -733,7 +735,7 @@ export function FixedViewer({ session, onClose, embedded }: { session: Session; 
     }, { rootMargin: '1600px' })
     observer.observe(marker)
     return () => { live = false; observer.disconnect() }
-  }, [session, visibleManifest, loadedPages, descriptors, viewRevision])
+  }, [session, visibleManifest, loadedPages, descriptors, viewRevision, hasPdfOrder])
   useEffect(() => {
     if (!searchTarget || !descriptors.some(item => item.sequence === searchTarget.chunkSequence)) return
     requestAnimationFrame(() => pagesRef.current?.querySelector(`[id="hcd-page-${searchTarget.chunkSequence}"]`)
