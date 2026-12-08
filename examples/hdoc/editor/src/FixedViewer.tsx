@@ -309,7 +309,12 @@ export function FixedViewer({ session, onClose, embedded }: { session: Session; 
   const [activeEditor, setActiveEditor] = useState<Editor | null>(null)
   const { panelOpen, setPanelOpen } = useAgentWorkspace()
   const layoutScope = session.documentId
-  const [layout, setLayout] = useState<LayoutPreferences>(() => readLayout(layoutScope, session.integratedToolbar))
+  const [layout, setLayout] = useState<LayoutPreferences>(() => {
+    const preferences = readLayout(layoutScope, session.integratedToolbar)
+    // Each presentation opens with its slide thumbnails. The pane can still be
+    // collapsed for the current viewing session, including on a narrow screen.
+    return session.format === 'pptx' ? { ...preferences, showOutline: true } : preferences
+  })
   function showRightPanel(panel: 'settings' | 'revisions' | 'properties') { setFocused(false); setPanelOpen(false); setRightPanel(panel) }
   const [revisions, setRevisions] = useState<Revision[]>([])
   const [snapshot, setSnapshot] = useState<{ revision: number; manifest: Manifest; style: string } | null>(null)
