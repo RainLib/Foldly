@@ -317,6 +317,7 @@ const sourceEn: Record<string, string> = {
   "不可用": "Unavailable",
   "导出方式": "Export method",
   "优先保留源文档结构和未修改内容。": "Preserves source structure and unchanged content where supported.",
+  "当前版本可保留完整工作簿，请选择「保留原结构」。": "To keep the complete workbook, choose Preserve source structure.",
   "导出当前预览的布局、样式和嵌入资源。": "Exports the current preview layout, styles and embedded resources.",
   "字体说明": "Font details",
   "正在生成文件…": "Generating file…",

@@ -31,6 +31,15 @@ pub use theme_fonts::{
 };
 pub use xlsx::grid_filter::verify_xlsx_filter_source;
 
+/// Restore DrawingML list labels in the preview of an existing presentation.
+pub fn pptx_list_preview(
+    source: &Path,
+    html: &str,
+    entries: &[hcd_core::NodeMapEntry],
+) -> Result<Option<String>, HcdError> {
+    pptx::lists::preview(source, html, entries)
+}
+
 /// Expand presentation-only Markdown features without changing canonical HCD.
 /// The transform is bounded to one chunk and safe to call after every revision.
 pub fn enhance_presentation_fragment(html: &str) -> Result<String, HcdError> {

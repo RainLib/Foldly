@@ -4,6 +4,7 @@ mod design;
 mod group_import;
 pub(crate) mod groups;
 mod inheritance;
+pub(crate) mod lists;
 mod master_text;
 
 use crate::common::{
@@ -96,6 +97,7 @@ where
     animation_attributes: String,
     design: Option<hcd_core::pptx_design::PptxSlideDesign>,
     inheritance: Option<std::sync::Arc<inheritance::LayoutInheritance>>,
+    list_markers: lists::Markers,
     groups: group_import::GroupImport,
 }
 
@@ -454,6 +456,7 @@ where
             chunk_id: chunk_id.clone(),
             entries: std::mem::take(&mut self.entries),
         };
+        let html = lists::decorate(&html, &map.entries, &self.list_markers).unwrap_or(html);
         let descriptor = self.writer.write_chunk(
             chunk_id,
             self.region.to_string(),
@@ -637,6 +640,7 @@ where
             animation_attributes,
             design,
             inheritance,
+            list_markers: lists::read(&mut archive, &part)?,
             groups: group_import::GroupImport::default(),
         };
         archive
@@ -9817,6 +9821,7 @@ mod tests {
             animation_attributes: String::new(),
             design: None,
             inheritance: None,
+            list_markers: Default::default(),
             groups: group_import::GroupImport::default(),
         };
         let xml = r#"<p:sld xmlns:p="p" xmlns:a="a"><p:cSld><p:bg><p:bgPr><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="0D1B2A"/></a:gs><a:gs pos="100000"><a:srgbClr val="0A1628"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill></p:bgPr></p:bg><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="7" name="Painted ellipse"/></p:nvSpPr><p:spPr><a:xfrm rot="2700000"><a:off x="914400" y="457200"/><a:ext cx="1828800" cy="914400"/></a:xfrm><a:prstGeom prst="ellipse"/><a:solidFill><a:schemeClr val="accent1"><a:alpha val="8000"/></a:schemeClr></a:solidFill><a:ln w="25400"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr anchor="b" lIns="12700"/><a:p><a:r><a:t>styled</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#;
@@ -10000,6 +10005,7 @@ mod tests {
             animation_attributes: String::new(),
             design: None,
             inheritance: None,
+            list_markers: Default::default(),
             groups: group_import::GroupImport::default(),
         };
         let xml = format!(
@@ -10061,6 +10067,7 @@ mod tests {
             animation_attributes: String::new(),
             design: None,
             inheritance: None,
+            list_markers: Default::default(),
             groups: group_import::GroupImport::default(),
         };
         let payload = "x".repeat(2_048);
@@ -10152,6 +10159,7 @@ mod tests {
             animation_attributes: String::new(),
             design: None,
             inheritance: None,
+            list_markers: Default::default(),
             groups: group_import::GroupImport::default(),
         };
         // Keep every XML text node comfortably below the node limit while making the

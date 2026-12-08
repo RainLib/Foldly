@@ -7,6 +7,7 @@ pub mod find_replace;
 pub mod hyperlink_validator;
 pub mod insert_position;
 pub mod mutation_selector_guard;
+pub mod numbering;
 pub mod output_format;
 pub mod path_aliases;
 pub mod path_range;

@@ -22,7 +22,7 @@ pub(super) fn stage_body_defaults(
     scratch: &Path,
     replacements: &mut HashMap<String, PathBuf>,
     additions: &mut HashMap<String, PathBuf>,
-) -> Result<(), HcdError> {
+) -> Result<bool, HcdError> {
     let mut archive = StreamingOxmlArchive::open(source).map_err(package_error)?;
     let read = |archive: &mut StreamingOxmlArchive, name: &str| {
         archive
@@ -61,14 +61,15 @@ pub(super) fn stage_body_defaults(
         .all()
         .values()
         .any(|rel| rel.type_uri.ends_with("/theme") && rel.target_mode == "Internal");
+    let uniform_leading = !has_theme && single_line_body_defaults(&existing)?;
     let Some(styles) = with_body_defaults(&existing, has_theme)? else {
-        return Ok(());
+        return Ok(uniform_leading);
     };
     let local_styles = scratch.join("body-size-styles.xml");
     std::fs::write(&local_styles, styles)?;
     if has_styles {
         replacements.insert(styles_path, local_styles);
-        return Ok(());
+        return Ok(uniform_leading);
     }
 
     // Minimal DOCX packages may omit styles. Register the new part alongside
@@ -110,7 +111,54 @@ pub(super) fn stage_body_defaults(
             additions.insert(DOCUMENT_RELS.into(), path);
         }
     }
-    Ok(())
+    Ok(uniform_leading)
+}
+
+fn single_line_body_defaults(xml: &str) -> Result<bool, HcdError> {
+    let document = Document::parse(xml).map_err(invalid_styles)?;
+    let root = document.root_element();
+    let namespace = root.tag_name().namespace().unwrap_or(W);
+    let defaults = child(root, "docDefaults");
+    let styles = default_paragraph_styles(root);
+    let runs: Vec<_> = styles
+        .iter()
+        .filter_map(|node| child(*node, "rPr"))
+        .chain(
+            defaults
+                .and_then(|node| child(node, "rPrDefault"))
+                .and_then(|node| child(node, "rPr")),
+        )
+        .collect();
+    let face = runs
+        .iter()
+        .filter_map(|node| child(*node, "rFonts"))
+        .find_map(|font| {
+            font.attribute((namespace, "ascii"))
+                .or_else(|| font.attribute((namespace, "hAnsi")))
+        });
+    let size = runs
+        .iter()
+        .filter_map(|node| child(*node, "sz"))
+        .find_map(|node| node.attribute((namespace, "val")));
+    let single = styles
+        .iter()
+        .filter_map(|node| child(*node, "pPr"))
+        .chain(
+            defaults
+                .and_then(|node| child(node, "pPrDefault"))
+                .and_then(|node| child(node, "pPr")),
+        )
+        .filter_map(|node| child(node, "spacing"))
+        .all(|node| {
+            matches!(node.attribute((namespace, "line")), None | Some("240"))
+                && matches!(node.attribute((namespace, "lineRule")), None | Some("auto"))
+        });
+    Ok(
+        face.is_none_or(|face| face.eq_ignore_ascii_case(DOCX_EDITOR_BODY_FONT))
+            && size
+                .is_none_or(|size| size.parse::<u16>().ok() == Some(DOCX_EDITOR_BODY_SIZE_PT * 2))
+            && single,
+    )
 }
 
 fn with_body_defaults(xml: &str, has_theme: bool) -> Result<Option<String>, HcdError> {

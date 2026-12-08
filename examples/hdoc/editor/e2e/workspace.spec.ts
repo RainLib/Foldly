@@ -235,6 +235,7 @@ with zipfile.ZipFile(path,'w') as archive:
     else if (id === 'inline-html') writeFileSync(source, '<!doctype html><html><body><p class="source-only"><b>同名😀</b><span style="font-style:italic"> tail</span><span style="font-weight:normal;font-style:normal"> plain</span><a href="https://example.com/a/b?q=1&amp;x=2" title="原链接"> link</a><a href="#section"> section</a><a href="tel:+86123"> phone</a></p><p><i>同名😀</i> plain</p><table><tr><th>Name</th><th>Value</th></tr><tr><td><b>Table bold</b> <i>table italic</i></td><td>280</td></tr></table></body></html>')
     else if (file === 'md') writeFileSync(source, '# Markdown workspace\n\n**Bold** and [link](https://example.com).\n')
     else if (file === 'html') writeFileSync(source, '<!doctype html><html><body><h1>HTML workspace</h1><p>Preview and edit this document.</p></body></html>')
+    else if (id === 'export-text') writeFileSync(source, '\uFEFF导出验收\r\n\r\n第一行\t金额\r\n第二行  有两个空格\r\n')
     else if (file === 'txt') writeFileSync(source,`First paragraph ${id}\n\nSecond paragraph ${id}\n`)
     else if (id === 'export-word-typography') {
       const generated = spawnSync('python3', ['-c', `
@@ -2767,6 +2768,8 @@ test('PowerPoint draws a text box on the target slide and exports the dragged ge
   await open(page, id)
   const active = page.locator('.document-tab-panel:not([hidden])')
   const slide = active.locator('.pptx-pages .fixed-page').nth(1)
+  await expect(slide.locator('iframe').contentFrame().locator('.hcd-slide-list-marker').first()).toBeVisible()
+  await expect(slide.locator('iframe').contentFrame().locator('.hcd-slide-list-marker').getByText('2.', { exact: true }).first()).toBeVisible()
   const headers = { Authorization: `Bearer ${token(id, 'placement-qa')}` }
   const revision = async () => (await (await request.get(`${apiUrl}/v1/documents/${id}`, { headers })).json()).revision
   await active.getByRole('button', { name: '缩小文档', exact: true }).click()
@@ -3031,22 +3034,31 @@ test('fixed snapshot failures can retry and delayed requests cannot replace the 
 
 
 test('export menus use source-aware methods and prepare real TXT, XLSX and PDF artifacts', async ({page},info) => {
-  for (const [id,format,mode] of [['export-text','txt','semantic'],['export-grid','xlsx','source'],['export-pdf','pdf','visual']]) {
+  for (const [id,format] of [['export-text','txt'],['export-grid','xlsx'],['export-pdf','pdf']]) {
     await open(page,id,'read')
     const active=page.locator('.document-tab-panel:not([hidden])')
     await active.locator('.export-control summary').first().click()
     const select=active.getByRole('combobox',{name:'导出格式',exact:true})
     await expect(select).toBeEnabled()
     await expect(select).toHaveValue(format)
-    await expect(active.getByRole('combobox',{name:'导出方式',exact:true})).toHaveValue(mode)
-    await expect(select.locator('option[value="csv"]')).toHaveCount(0)
+    const mode = active.getByRole('combobox',{name:'导出方式',exact:true})
+    await expect(mode).toHaveValue('source')
+    if (format === 'xlsx') {
+      await expect(select.locator('option[value="csv"]')).toBeEnabled()
+      await expect(mode.locator('option[value="semantic"]')).toBeDisabled()
+    } else {
+      await expect(select.locator('option[value="csv"]')).toHaveCount(0)
+    }
     await active.getByRole('button',{name:'准备下载',exact:true}).click()
     const download=active.locator('.download-ready')
     await expect(download).toBeVisible()
     const response=await page.request.get((await download.getAttribute('href'))!)
     expect(response.ok(),await response.text().then(text=>text.slice(0,160))).toBe(true)
     const body=await response.body()
-    if (format==='txt') expect(body.toString()).toContain('First paragraph export-text')
+    if (format==='txt') {
+      const original = readFileSync(resolve(root,'service','sources',`${id}.txt`))
+      expect(body).toEqual(original)
+    }
     else if (format==='xlsx') expect(body.subarray(0,2).toString()).toBe('PK')
     else {
       expect(body.subarray(0,4).toString()).toBe('%PDF')
@@ -3054,6 +3066,8 @@ test('export menus use source-aware methods and prepare real TXT, XLSX and PDF a
       const preview=await page.request.get(`${href}/preview`)
       expect(preview.headers()['content-disposition']).toMatch(/^inline;/)
       expect((await preview.body()).equals(body)).toBe(true)
+      expect(body).toEqual(readFileSync(resolve(root,'service','sources',`${id}.pdf`)))
+      await mode.selectOption('visual')
       await expect(active.locator('.export-guidance')).toContainText('页面图像')
       await page.screenshot({path:info.outputPath('pdf-export-capabilities.png')})
     }
@@ -3169,6 +3183,7 @@ test('Word keeps default body size, title size, mixed run formatting and section
   ])
   expect(rowPages.flat().every(row => row.height >= 26.64)).toBe(true)
   const pageCount = Number(await preview.locator('body').getAttribute('data-hcd-page-count'))
+  expect(pageCount).toBe(11)
   writeFileSync(info.outputPath('pagination.json'), JSON.stringify({ pageCount, rowPages }, null, 2))
   await title.scrollIntoViewIfNeeded()
   await page.screenshot({ path: info.outputPath('workbench-typography.png') })
@@ -3215,6 +3230,9 @@ def text(node):
 def val(node, path):
     return node.find(path, ns).get(attr + 'val')
 body = exported.find('w:body', ns)
+emoji = next(node for node in body.findall('w:p', ns) if text(node).startswith('Unicode'))
+spacing = emoji.find('w:pPr/w:spacing', ns)
+assert spacing.get(attr + 'line') == '300' and spacing.get(attr + 'lineRule') == 'exact'
 heading = next(node for node in body.findall('w:p', ns) if text(node) == 'LANDSCAPE START')
 assert val(heading, 'w:pPr/w:outlineLvl') == '1'
 assert val(heading, 'w:pPr/w:jc') == 'center'

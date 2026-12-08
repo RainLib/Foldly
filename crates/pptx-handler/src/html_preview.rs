@@ -7,7 +7,7 @@
     clippy::manual_strip
 )]
 
-use handler_common::HandlerError;
+use handler_common::{numbering::drawingml_number, HandlerError};
 use oxml::{package::MAX_RECURSION_DEPTH, OxmlPackage};
 use std::collections::HashMap;
 
@@ -1431,69 +1431,6 @@ fn get_speaker_notes(package: &OxmlPackage, slide_path: &str) -> Option<String> 
     sb.push_str("    </div>\n  </div>\n");
 
     Some(sb)
-}
-
-// ==================== Text Lists & Bullet Counters ====================
-
-fn to_alpha(mut n: usize, upper: bool) -> String {
-    if n == 0 {
-        n = 1;
-    }
-    let mut s = String::new();
-    while n > 0 {
-        n -= 1;
-        let base_char = if upper { b'A' } else { b'a' };
-        let ch = (base_char + (n % 26) as u8) as char;
-        s.insert(0, ch);
-        n /= 26;
-    }
-    s
-}
-
-fn to_roman(mut n: usize) -> String {
-    if n == 0 {
-        return "0".to_string();
-    }
-    let values = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
-    let numerals = [
-        "M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I",
-    ];
-    let mut s = String::new();
-    for i in 0..values.len() {
-        while n >= values[i] {
-            s.push_str(numerals[i]);
-            n -= values[i];
-        }
-    }
-    s
-}
-
-fn format_auto_number_glyph(scheme: &str, n: usize) -> String {
-    let body = if scheme.starts_with("alphaLc") || scheme.starts_with("AlphaLc") {
-        to_alpha(n, false)
-    } else if scheme.starts_with("alphaUc") || scheme.starts_with("AlphaUc") {
-        to_alpha(n, true)
-    } else if scheme.starts_with("romanLc") || scheme.starts_with("RomanLc") {
-        to_roman(n).to_lowercase()
-    } else if scheme.starts_with("romanUc") || scheme.starts_with("RomanUc") {
-        to_roman(n)
-    } else {
-        n.to_string()
-    };
-
-    if scheme.ends_with("Period") {
-        format!("{}.", body)
-    } else if scheme.ends_with("ParenBoth") {
-        format!("({})", body)
-    } else if scheme.ends_with("ParenR") {
-        format!("{})", body)
-    } else if scheme.ends_with("Minus") {
-        format!("- {} -", body)
-    } else if scheme.ends_with("Plain") {
-        body
-    } else {
-        format!("{}.", body)
-    }
 }
 
 // ==================== Alternate Content & 3D ====================
@@ -3365,14 +3302,14 @@ fn render_text_body_with_context(
             .is_some();
         let has_bullet_auto = p_pr
             .as_ref()
-            .and_then(|pr| pr.children().find(|n| n.has_tag_name("buAuto")))
+            .and_then(|pr| pr.children().find(|n| n.has_tag_name("buAutoNum") || n.has_tag_name("buAuto")))
             .is_some();
         let has_bullet = has_bullet_char || has_bullet_auto;
 
         let mut auto_num_glyph = None;
         if has_bullet_auto {
             if let Some(ref pr) = p_pr {
-                if let Some(bu_auto) = pr.children().find(|n| n.has_tag_name("buAuto")) {
+                if let Some(bu_auto) = pr.children().find(|n| n.has_tag_name("buAutoNum") || n.has_tag_name("buAuto")) {
                     let scheme_type = bu_auto.attribute("type").unwrap_or("arabicPeriod");
                     let scheme_key = format!("{}@{}", scheme_type, level);
                     if last_auto_key != scheme_key {
@@ -3390,7 +3327,7 @@ fn render_text_body_with_context(
                         start_at + count
                     };
                     auto_num_counters.insert(scheme_key.clone(), count + 1);
-                    auto_num_glyph = Some(format_auto_number_glyph(scheme_type, index));
+                    auto_num_glyph = Some(drawingml_number(scheme_type, index));
                 }
             }
         } else {

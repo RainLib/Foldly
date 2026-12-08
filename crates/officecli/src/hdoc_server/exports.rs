@@ -225,7 +225,7 @@ fn build_capabilities_with_range(
         };
         if mode_id == "semantic" {
             warnings.push("semantic_rebuild".into());
-            if source_format == "xlsx" && format != "xlsx" {
+            if source_format == "xlsx" {
                 warnings.push("workbook_features_lost".into());
             }
             if source_format == "pdf" {
@@ -261,8 +261,9 @@ fn build_capabilities_with_range(
             );
         }
         if format == source_format
-            && office_engine::registry::format_for_extension(format)
-                .is_some_and(|registration| registration.can_open())
+            && (format == "txt"
+                || office_engine::registry::format_for_extension(format)
+                    .is_some_and(|registration| registration.can_open()))
         {
             let mut source = ExportMode::new(
                 "source",
@@ -274,6 +275,11 @@ fn build_capabilities_with_range(
             );
             if let Err((code, reason)) = &source_result {
                 source.disable(code, reason.clone());
+            } else if format == "xlsx" {
+                modes[0].disable(
+                    "complete_workbook_available",
+                    "This revision supports exporting the complete workbook".into(),
+                );
             }
             modes.insert(0, source);
         }
@@ -302,7 +308,7 @@ fn build_capabilities_with_range(
                 }
             }
         }
-        let recommended = if source_format == "pdf" && format == "pdf" {
+        let recommended = if source_format == "pdf" && format == "pdf" && revision > 0 {
             "visual"
         } else {
             "source"

@@ -10,6 +10,7 @@ use quick_xml::{Reader, Writer};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+mod leading;
 mod pictures;
 pub(super) mod review;
 mod rich_text;
@@ -115,7 +116,9 @@ pub fn export_docx(
             }
         }
     }
-    styles::stage_body_defaults(source, temp_dir.path(), &mut replacements, &mut additions)?;
+    if styles::stage_body_defaults(source, temp_dir.path(), &mut replacements, &mut additions)? {
+        leading::stage(source, temp_dir.path(), &mut replacements)?;
+    }
     let changed = StreamingOxmlRewriter::rewrite_with_additions(
         source,
         target,

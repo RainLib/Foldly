@@ -1864,8 +1864,8 @@ function LazyChunk({ notePanel = false, onNodesReady, onObjectsReady, onObjectPi
     let live = true
     const request = new AbortController()
     const render = async () => {
-      const chunk = await (await api(session, `/chunks/${descriptor.sequence}${revision === null ? '' : `?revision=${revision}`}`, { signal: request.signal })).json() as { html: string; map: { entries: Array<{ nodeId: string; nodeHash: string; source: { nodeKind: string; editable: boolean; createdInHcd: boolean } }> } }
-      const parsed = new DOMParser().parseFromString(chunk.html, 'text/html')
+      const chunk = await (await api(session, `/chunks/${descriptor.sequence}${revision === null ? '' : `?revision=${revision}`}`, { signal: request.signal })).json() as { html: string; presentationHtml?: string; map: { entries: Array<{ nodeId: string; nodeHash: string; source: { nodeKind: string; editable: boolean; createdInHcd: boolean } }> } }
+      const parsed = new DOMParser().parseFromString(chunk.presentationHtml ?? chunk.html, 'text/html')
       const canvas = parsed.querySelector('.hcd-pdf-page,.hcd-slide') as HTMLElement | null
       const mapped = new Map(Array.from(parsed.querySelectorAll('[data-hcd-id]'), element => [element.getAttribute('data-hcd-id'), element]))
       const textNodes = chunk.map.entries.filter(entry => entry.source.nodeKind !== 'image').map(entry => {

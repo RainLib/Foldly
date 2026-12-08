@@ -34,6 +34,7 @@ const reasonLabels: Record<string, string> = {
   history_archive_unavailable: '历史版本无法单独打包 HCD，请返回当前版本。',
   theme_unavailable: '此版本的字体主题不可用，请修复字体配置后重试。',
   layout_engine_unavailable: '高保真 PDF 排版服务不可用，请配置 Chromium 后重试。',
+  complete_workbook_available: '当前版本可保留完整工作簿，请选择「保留原结构」。',
 }
 
 export function ExportControl({ session, revision, beforeExport, activeSheetName }: {
