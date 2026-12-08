@@ -3028,8 +3028,8 @@ test('Word keeps title size, mixed run formatting and sections in the downloaded
   await active.getByRole('button', { name: '加粗', exact: true }).click()
   await active.getByRole('button', { name: '斜体', exact: true }).click()
   await active.getByRole('button', { name: '下划线', exact: true }).click()
-  await active.getByLabel('字体', { exact: true }).selectOption('Arial')
-  await active.getByLabel('字号', { exact: true }).selectOption('18')
+  await active.getByRole('combobox', { name: '字体', exact: true }).selectOption('Arial')
+  await active.getByRole('combobox', { name: '字号', exact: true }).selectOption('18')
   await active.getByLabel('文字颜色', { exact: true }).fill('#24638a')
   await active.getByRole('button', { name: '保存点', exact: true }).click()
 
