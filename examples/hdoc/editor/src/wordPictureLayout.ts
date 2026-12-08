@@ -1,4 +1,4 @@
-export type WordPictureWrap = 'inline' | 'square' | 'topAndBottom' | 'behind' | 'inFront'
+export type WordPictureWrap = 'inline' | 'square' | 'tight' | 'through' | 'topAndBottom' | 'behind' | 'inFront'
 export type WordPictureAlignment = 'left' | 'center' | 'right'
 export type WordPictureWrapSide = 'bothSides' | 'left' | 'right' | 'largest'
 
@@ -9,6 +9,7 @@ export type WordPictureLayout = {
   verticalOffsetEmu?: number
   textDistanceEmu?: number
   wrapSide?: WordPictureWrapSide
+  anchor?: { paragraphId: string; edge: 'start' | 'end' }
 }
 
 export type WordPictureTarget = {
@@ -27,6 +28,7 @@ export function wordPictureTarget(image: HTMLImageElement): WordPictureTarget | 
   const source = image.getAttribute('src') || ''
   if (!hcdId || !hcdVisualHash || !hcdDrawingId || !hcdDrawingLayout || !/^(blob:|data:image\/)/.test(source)) return null
   const currentWrap = hcdDrawingLayout === 'inline' ? 'inline' : hcdWrap === 'square' ? 'square' :
+    hcdWrap === 'tight' || hcdWrap === 'through' ? hcdWrap :
     hcdWrap === 'top-and-bottom' ? 'topAndBottom' : hcdWrap === 'none' ? hcdBehindDocument === 'true' ? 'behind' : 'inFront' : undefined
   let savedLayout: WordPictureLayout | undefined
   if (hcdDocxPictureLayout) {

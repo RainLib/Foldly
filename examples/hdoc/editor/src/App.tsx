@@ -388,6 +388,7 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
   const [tableTextFocused, setTableTextFocused] = useState(false)
   const [tableBusy, setTableBusy] = useState(false)
   const [wordPicture, setWordPicture] = useState<WordPictureTarget | null>(null)
+  const wordPictureMove = useRef<(target: WordPictureTarget, layout: WordPictureLayout) => Promise<void>>(async () => {})
   const [commentDraft, setCommentDraft] = useState<CommentDraft | null>(null)
   const tableBusyRef = useRef(false), activeTableBlock = useRef<string | null>(null)
   const pendingTableFocus = useRef(false)
@@ -483,7 +484,7 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
     && (session.scope === 'read' || wordPages)
   const readOnly = editingBlocked || wordPreview
   const editor = useEditor({
-    extensions: [...schemaExtensions.map(extension => extension.name === 'hcdOpaque' ? opaquePreviewExtension(session, locale, resources, pendingCell, session.format === 'docx' ? setWordPicture : undefined) : extension), wordOfficeExtension, Selection.configure({ className: 'hcd-inactive-selection' }), wordPresentation, boundedCollaboration({ can: direction => historyBridge.current.can(direction), travel: direction => historyBridge.current.travel(direction), edited: () => historyBridge.current.edited() }).configure({ document: ydoc }),
+    extensions: [...schemaExtensions.map(extension => extension.name === 'hcdOpaque' ? opaquePreviewExtension(session, locale, resources, pendingCell, session.format === 'docx' ? setWordPicture : undefined, session.format === 'docx' ? (target, layout) => wordPictureMove.current(target, layout) : undefined) : extension), wordOfficeExtension, Selection.configure({ className: 'hcd-inactive-selection' }), wordPresentation, boundedCollaboration({ can: direction => historyBridge.current.can(direction), travel: direction => historyBridge.current.travel(direction), edited: () => historyBridge.current.edited() }).configure({ document: ydoc }),
       CollaborationCaret.configure({ provider, user: localUser, render: user => {
         const cursor = document.createElement('span')
         const samePerson = user.id === localUser.id
@@ -758,6 +759,15 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
     } finally {
       tableBusyRef.current = false
       setTableBusy(false)
+    }
+  }
+  wordPictureMove.current = async (target, layout) => {
+    setStatus('保存中')
+    try {
+      await savePictureLayout(target, layout)
+    } catch (cause) {
+      setStatus('保存失败')
+      throw cause
     }
   }
   async function beginWordComment(selection?: { from: number; to: number }) {

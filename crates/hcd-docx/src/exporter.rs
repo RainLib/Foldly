@@ -48,15 +48,40 @@ pub fn validate_source_export(
         let mut archive = StreamingOxmlArchive::open(source).map_err(package_error)?;
         let reconciled = structure::document(bundle, revision, &mut archive, &BTreeMap::new())?;
         if !picture_layouts.is_empty() {
-            pictures::rewrite(&reconciled, &picture_layouts)?;
+            let projection = picture_projection(bundle, revision, &picture_layouts)?;
+            pictures::rewrite(
+                &reconciled,
+                &picture_layouts,
+                projection.as_ref(),
+                source,
+                &manifest.document_id,
+            )?;
         }
     } else {
         reject_image_source_export(bundle, &manifest, &nodes)?;
         if !picture_layouts.is_empty() {
-            pictures::rewrite(&pictures::read_body(source)?, &picture_layouts)?;
+            pictures::rewrite(
+                &pictures::read_body(source)?,
+                &picture_layouts,
+                None,
+                source,
+                &manifest.document_id,
+            )?;
         }
     }
     Ok(())
+}
+
+fn picture_projection(
+    bundle: &Bundle,
+    revision: u64,
+    layouts: &pictures::PictureLayouts,
+) -> Result<Option<hcd_core::EditorProjection>, HcdError> {
+    layouts
+        .iter()
+        .any(|(_, layout)| layout.anchor.is_some())
+        .then(|| hcd_core::editor_projection(bundle, Some(revision)))
+        .transpose()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -222,7 +247,18 @@ fn prepare_native_parts(
         } else {
             pictures::read_body(source)?
         };
-        let placed = pictures::rewrite(&xml, &picture_layouts)?;
+        let projection = if structural {
+            picture_projection(bundle, revision, &picture_layouts)?
+        } else {
+            None
+        };
+        let placed = pictures::rewrite(
+            &xml,
+            &picture_layouts,
+            projection.as_ref(),
+            source,
+            &manifest.document_id,
+        )?;
         let path = temp.join("picture-layout.xml");
         std::fs::write(&path, placed)?;
         replacement_paths.insert(pictures::BODY_PART.into(), path);

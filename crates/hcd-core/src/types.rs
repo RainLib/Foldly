@@ -1224,9 +1224,25 @@ pub struct ImageGeometry {
 pub enum DocxPictureWrap {
     Inline,
     Square,
+    Tight,
+    Through,
     TopAndBottom,
     Behind,
     InFront,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DocxPictureAnchorEdge {
+    Start,
+    End,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocxPictureAnchor {
+    pub paragraph_id: String,
+    pub edge: DocxPictureAnchorEdge,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1281,6 +1297,8 @@ pub struct DocxPictureLayout {
     pub text_distance_emu: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap_side: Option<DocxPictureWrapSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<DocxPictureAnchor>,
 }
 
 fn required_picture_layout<'de, D: serde::Deserializer<'de>>(

@@ -126,6 +126,7 @@ function applyWordPictures(root) {
     const emu = Number(value);
     return Number.isFinite(emu) ? Math.max(-25_400_000, Math.min(25_400_000, emu)) / 9525 : 0;
   };
+  root.querySelectorAll('[data-hcd-word-wrap-space]').forEach(space => space.remove());
   for (const image of root.querySelectorAll('img[data-hcd-source-part="word/document.xml"][data-hcd-drawing-id]')) {
     const data = image.dataset;
     let layout;
@@ -136,10 +137,12 @@ function applyWordPictures(root) {
     const nativeMode = data.hcdDrawingLayout === 'inline' ? 'inline'
       : data.hcdWrap === 'top-and-bottom' ? 'topAndBottom'
       : data.hcdWrap === 'square' ? 'square'
+      : data.hcdWrap === 'tight' || data.hcdWrap === 'through' ? data.hcdWrap
       : data.hcdWrap === 'none' ? data.hcdBehindDocument === 'true' ? 'behind' : 'inFront'
       : null;
     const mode = layout?.wrap || nativeMode;
-    if (!mode || !layout && mode === 'inline') continue;
+    delete data.hcdPicturePositioned;
+    if (!mode || !layout && ['inline', 'tight', 'through'].includes(mode)) continue;
     const style = image.style;
     for (const property of ['display', 'float', 'clear', 'position', 'left', 'right', 'top', 'z-index',
       'transform', 'margin-left', 'margin-right', 'margin-top', 'margin-bottom']) {
@@ -148,7 +151,7 @@ function applyWordPictures(root) {
     image.dataset.hcdEffectiveWrap = mode;
     if (mode === 'inline') {
       style.display = 'inline-block';
-      style.verticalAlign = 'middle';
+      style.verticalAlign = layout?.anchor ? 'baseline' : 'middle';
       continue;
     }
     const align = layout?.horizontalAlignment
@@ -157,6 +160,10 @@ function applyWordPictures(root) {
     const y = px(layout?.verticalOffsetEmu ?? data.hcdPositionVOffsetEmu ?? data.hcdSimpleYEmu);
     const side = layout?.wrapSide || data.hcdWrapSide;
     const distance = edge => px(layout?.textDistanceEmu ?? data[`hcdDistance${edge}Emu`]);
+    if (layout?.anchor) {
+      placeDraggedWordPicture(paragraph, image, mode, align, x, y, side, distance);
+      continue;
+    }
     if (mode === 'behind' || mode === 'inFront') {
       paragraph.style.position = 'relative';
       paragraph.style.isolation = 'isolate';
@@ -186,4 +193,42 @@ function applyWordPictures(root) {
       style.marginRight = `${distance('Right')}px`;
     }
   }
+}
+
+function placeDraggedWordPicture(paragraph, image, mode, align, x, y, side, distance) {
+  const style = image.style;
+  const width = paragraph.clientWidth;
+  const imageWidth = image.offsetWidth || Number(image.dataset.hcdWidthEmu) / 9525 || 0;
+  const imageHeight = image.offsetHeight || Number(image.dataset.hcdHeightEmu) / 9525 || 0;
+  const indent = parseFloat(paragraph.ownerDocument.defaultView.getComputedStyle(paragraph).marginLeft) || 0;
+  const left = align === 'right' ? width - imageWidth : align === 'center' ? (width - imageWidth) / 2
+    : (align === 'left' ? 0 : x) - indent;
+  paragraph.style.position = 'relative';
+  paragraph.style.isolation = 'isolate';
+  image.dataset.hcdPicturePositioned = 'true';
+  style.display = 'block';
+  style.position = 'absolute';
+  style.left = `${left}px`;
+  style.top = `${y}px`;
+  style.zIndex = mode === 'behind' ? '-1' : '1';
+  if (mode === 'behind' || mode === 'inFront') return;
+
+  const bottom = y + imageHeight + distance('Bottom');
+  if (bottom <= 0) return;
+  const reserveLeft = Math.max(0, Math.min(width, left + imageWidth + distance('Right')));
+  const reserveRight = Math.max(0, Math.min(width, width - left + distance('Left')));
+  const fullWidth = mode === 'topAndBottom';
+  // The floating spacer keeps the image at its actual anchor coordinate.
+  // One CSS line box can use one side of a float, so the longer available
+  // line is used when a native mode permits text on both sides.
+  const floatRight = !fullWidth && (side === 'left' || side !== 'right' && reserveRight < reserveLeft);
+  const space = paragraph.ownerDocument.createElement('span');
+  space.dataset.hcdWordWrapSpace = 'true';
+  space.setAttribute('aria-hidden', 'true');
+  Object.assign(space.style, {
+    display: 'block', float: floatRight ? 'right' : 'left', pointerEvents: 'none',
+    width: `${fullWidth ? width : floatRight ? reserveRight : reserveLeft}px`,
+    height: `${bottom}px`, shapeOutside: `inset(${Math.max(0, y - distance('Top'))}px 0 0 0)`,
+  });
+  paragraph.prepend(space);
 }

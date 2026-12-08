@@ -6,7 +6,8 @@ import type { WordPictureAlignment, WordPictureLayout, WordPictureTarget, WordPi
 import './word-picture-layout.css'
 
 const layouts: Record<WordPictureWrap, string> = {
-  inline: '嵌入型', square: '四周型', topAndBottom: '上下型', behind: '衬于文字下方', inFront: '浮于文字上方',
+  inline: '嵌入型', square: '四周型', tight: '紧密型', through: '穿越型',
+  topAndBottom: '上下型', behind: '衬于文字下方', inFront: '浮于文字上方',
 }
 const alignments: Record<WordPictureAlignment, string> = { left: '左对齐', center: '居中', right: '右对齐' }
 const sides: Record<WordPictureWrapSide, string> = { bothSides: '两侧', left: '仅左侧', right: '仅右侧', largest: '较宽一侧' }
@@ -38,19 +39,20 @@ export function WordPictureLayoutDialog({ target, onClose, onSave }: {
   const [failure, setFailure] = useState('')
   useEffect(() => { dialog.current?.showModal() }, [])
   const floating = wrap && wrap !== 'inline'
-  const canWrapText = wrap === 'square' || wrap === 'topAndBottom'
+  const hasWrapSide = wrap === 'square' || wrap === 'tight' || wrap === 'through'
+  const canWrapText = hasWrapSide || wrap === 'topAndBottom'
 
   async function apply(event: FormEvent) {
     event.preventDefault()
     if (!wrap || busy) return
-    const draft: WordPictureLayout = { wrap }
+    const draft: WordPictureLayout = { wrap, anchor: existing?.anchor }
     if (floating) {
       if (alignment === 'offset') draft.horizontalOffsetEmu = offset(x)
       else if (alignment !== 'current') draft.horizontalAlignment = alignment
       draft.verticalOffsetEmu = offset(y)
       if (canWrapText) draft.textDistanceEmu = offset(distance)
     }
-    if (wrap === 'square' && side) draft.wrapSide = side
+    if (hasWrapSide && side) draft.wrapSide = side
     await save(draft)
   }
 
@@ -93,7 +95,7 @@ export function WordPictureLayoutDialog({ target, onClose, onSave }: {
           value={y} placeholder={localizeSource(locale, '沿用原件位置')} disabled={busy} onChange={event => setY(event.target.value)} /></label>}
         {canWrapText && <label><LocalText source="与文字的间距（磅）" /><input type="number" min="0" max="400" step="any"
           value={distance} disabled={busy} onChange={event => setDistance(event.target.value)} /></label>}
-        {wrap === 'square' && <label><LocalText source="文字环绕侧" /><select aria-label={localizeSource(locale, '文字环绕侧')} value={side}
+        {hasWrapSide && <label><LocalText source="文字环绕侧" /><select aria-label={localizeSource(locale, '文字环绕侧')} value={side}
           disabled={busy} onChange={event => setSide(event.target.value as WordPictureWrapSide | '')}>
           <option value="">{localizeSource(locale, '沿用原件环绕侧')}</option>
           {Object.entries(sides).map(([key, label]) => <option key={key} value={key}>{localizeSource(locale, label)}</option>)}

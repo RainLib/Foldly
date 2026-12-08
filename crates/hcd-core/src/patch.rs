@@ -309,6 +309,18 @@ pub fn apply_patch_with_pivot(
         }] => Some((node_id, layout, precondition)),
         _ => None,
     };
+    let mut moved_word_picture_chunks = if let Some((id, layout, precondition)) = word_picture {
+        docx_pictures::relocate(
+            bundle,
+            &manifest,
+            id,
+            layout.as_ref(),
+            &precondition.visual_hash,
+        )?
+    } else {
+        HashMap::new()
+    };
+    let moved_word_picture = !moved_word_picture_chunks.is_empty();
     let image_insertions = crate::image_insert::collect(patch);
     let mut flow_image_tail = None;
     if !image_insertions.is_empty()
@@ -1036,6 +1048,7 @@ pub fn apply_patch_with_pivot(
                 .filter(|node_id| node_bloom_might_contain(&descriptor.node_bloom, node_id))
                 .collect();
             if candidates.is_empty()
+                && !moved_word_picture_chunks.contains_key(&descriptor.chunk_id)
                 && insertions.is_none()
                 && ocr_page.is_none()
                 && cell_insertions.is_empty()
@@ -1077,11 +1090,28 @@ pub fn apply_patch_with_pivot(
                 continue;
             }
 
-            let mut source_map = bundle.read_map(descriptor)?;
-            let mut html = bundle.read_chunk(descriptor)?;
+            let moved_chunk = moved_word_picture_chunks.remove(&descriptor.chunk_id);
+            let mut chunk_changed = moved_chunk.is_some();
+            let (mut html, mut source_map) = if let Some((html, source_map)) = moved_chunk {
+                descriptor.node_count = source_map.entries.len();
+                descriptor.node_bloom = node_bloom(
+                    source_map
+                        .entries
+                        .iter()
+                        .map(|entry| entry.node_id.as_str()),
+                );
+                descriptor.first_node_id = source_map
+                    .entries
+                    .first()
+                    .map(|entry| entry.node_id.clone());
+                descriptor.last_node_id =
+                    source_map.entries.last().map(|entry| entry.node_id.clone());
+                (html, source_map)
+            } else {
+                (bundle.read_chunk(descriptor)?, bundle.read_map(descriptor)?)
+            };
             let mut html_nodes = extract_html_text_nodes(&html)?;
             let mut image_nodes = extract_html_image_nodes(&html)?;
-            let mut chunk_changed = false;
             let mut deleted_here = Vec::new();
             for entry in &mut source_map.entries {
                 if !target_node_ids.contains(&entry.node_id) {
@@ -1102,7 +1132,7 @@ pub fn apply_patch_with_pivot(
                 }
                 found_nodes.insert(entry.node_id.clone(), current_text.chars().count());
                 if let Some((id, layout, precondition)) =
-                    word_picture.filter(|(id, _, _)| *id == &entry.node_id)
+                    word_picture.filter(|(id, _, _)| !moved_word_picture && *id == &entry.node_id)
                 {
                     let current = image_nodes.get(id).ok_or_else(|| {
                         HcdError::InvalidPatch("Word picture has no visual state".into())

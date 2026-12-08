@@ -7,11 +7,12 @@ import { applyWordGrid } from '../../../../crates/hcd-core/src/docx_layout.js'
 import { inlineTableEditing } from './inlineTableEditing.ts'
 import { tableStructureControls } from './tableStructureControls.ts'
 import { patchPreviewDom } from './patchPreviewDom.ts'
-import { WORD_PICTURE_SELECTOR, wordPictureTarget, type WordPictureTarget } from './wordPictureLayout.ts'
+import { WORD_PICTURE_SELECTOR, wordPictureTarget, type WordPictureLayout, type WordPictureTarget } from './wordPictureLayout.ts'
+import { bindWordPictureDrag, updateWordPictureGrips } from './wordPictureDrag.ts'
 
 /** Display canonical complex blocks without flattening them into editable text.
  * The iframe has no scripts, network access, forms or navigation controls. */
-export function opaquePreviewExtension(session: Session, locale: EditorLocale = 'zh-CN', resources: SemanticResources = createSemanticResources(()=>session), pendingCell?: {current: string | null}, openPicture?: (target: WordPictureTarget) => void) {
+export function opaquePreviewExtension(session: Session, locale: EditorLocale = 'zh-CN', resources: SemanticResources = createSemanticResources(()=>session), pendingCell?: {current: string | null}, openPicture?: (target: WordPictureTarget) => void, movePicture?: (target: WordPictureTarget, layout: WordPictureLayout) => Promise<void>) {
   return HcdOpaque.extend({
     addNodeView() {
       return ({ node: initialNode, editor, getPos }) => {
@@ -19,6 +20,7 @@ export function opaquePreviewExtension(session: Session, locale: EditorLocale = 
         let disposed = false
         const urls: string[] = []
         let observer: ResizeObserver | undefined
+        let removePictureDrag: (() => void) | undefined
         let table: ReturnType<typeof inlineTableEditing> | undefined
         const dom = document.createElement('div')
         dom.className = 'hcd-opaque hcd-opaque-preview'
@@ -79,6 +81,7 @@ export function opaquePreviewExtension(session: Session, locale: EditorLocale = 
               image.setAttribute('role', 'button')
               image.setAttribute('aria-label', image.alt ? `${label} · ${image.alt}` : label)
               image.dataset.hcdPictureAction = 'true'
+              image.draggable = false
             }
             frame.title = localizeSource(locale, hasTable ? '文档表格' : '复杂内容预览')
             const interactive = hasTable || !!pictures.length
@@ -91,7 +94,10 @@ export function opaquePreviewExtension(session: Session, locale: EditorLocale = 
               onFocus: () => editor.view.dom.dispatchEvent(new CustomEvent('hcd-inline-table-focus', { detail: { blockId: block.blockId } })),
               label: text => localizeSource(locale, text),
             })
-            if (session.format === 'docx') applyWordGrid(doc)
+            if (session.format === 'docx') {
+              applyWordGrid(doc)
+              if (movePicture && pictures.length) updateWordPictureGrips(content, localizeSource(locale, '拖动图片'))
+            }
             const nodeId = pendingCell?.current
             if (nodeId && block.editableTextNodeIds?.includes(nodeId)) {
               const paragraph = content.querySelector(`[data-hcd-id="${CSS.escape(nodeId)}"]`)?.closest<HTMLElement>('[contenteditable="plaintext-only"]')
@@ -106,6 +112,10 @@ export function opaquePreviewExtension(session: Session, locale: EditorLocale = 
             }
             measure(); dom.setAttribute('aria-busy', 'false')
             installed = { hash: block.blockHash, styles }
+            for (const image of pictures) {
+              const detail = wordPictureTarget(image)
+              if (detail) dom.ownerDocument.dispatchEvent(new CustomEvent('hcd-word-picture-rendered', { detail }))
+            }
             void doc.fonts.ready.then(() => { if (disposed || ticket !== generation) return; if (session.format === 'docx') applyWordGrid(doc); measure() })
             dom.querySelector('[role="alert"]')?.remove()
           } catch (cause) {
@@ -120,20 +130,27 @@ export function opaquePreviewExtension(session: Session, locale: EditorLocale = 
           const content = frame.contentDocument?.querySelector('.hcd-opaque-content')
           if (!content || disposed) return
           const box = content.getBoundingClientRect()
-          const overlays = [...content.querySelectorAll('img:is([data-hcd-effective-wrap="behind"],[data-hcd-effective-wrap="inFront"])')]
+          const overlays = [...content.querySelectorAll('img:is([data-hcd-effective-wrap="behind"],[data-hcd-effective-wrap="inFront"],[data-hcd-picture-positioned])')]
           const height = `${Math.max(1, Math.ceil(Math.max(box.height, ...overlays.map(image => image.getBoundingClientRect().bottom - box.top))))}px`
           if (frame.style.height !== height) frame.style.height = height
         }
         frame.onload = () => {
           if (disposed) return
-          const doc = frame.contentDocument!, content = doc.querySelector('.hcd-opaque-content')
+          const doc = frame.contentDocument!, content = doc.querySelector<HTMLElement>('.hcd-opaque-content')
           if (!content) return
           doc.body.dataset.hcdSourceFormat = session.format; doc.body.dataset.hcdProfile = 'semantic-flow'
           doc.body.dataset.hcdTextHitboxes = 'off'; doc.body.dataset.hcdImageHitboxes = 'off'
+          if (movePicture && session.scope === 'write') {
+            removePictureDrag?.()
+            removePictureDrag = bindWordPictureDrag(content, editor.view.dom, () => editor.isEditable, movePicture)
+          }
           if (openPicture) {
             const selectPicture = (event: Event) => {
               if (!editor.isEditable) return
-              const image = (event.target as Element | null)?.closest<HTMLImageElement>('[data-hcd-picture-action="true"]')
+              const hit = event.target as Element | null
+              const grip = hit?.closest<HTMLElement>('[data-hcd-picture-grip]')?.dataset.hcdPictureGrip
+              const image = grip ? content.querySelector<HTMLImageElement>(`img[data-hcd-id="${CSS.escape(grip)}"]`)
+                : hit?.closest<HTMLImageElement>('[data-hcd-picture-action="true"]')
               const target = image && wordPictureTarget(image)
               if (!target) return
               event.preventDefault()
@@ -152,7 +169,7 @@ export function opaquePreviewExtension(session: Session, locale: EditorLocale = 
         }
         const typography = session.format === 'docx' ? 'font:12pt "Times New Roman",serif;line-height:normal' : 'font:16px/1.6 HCDSans,HCDEmoji,HCDFallback,"Noto Sans SC","PingFang SC","Microsoft YaHei",Arial,sans-serif'
         const embeddedPage = 'margin:0!important;padding:0!important;width:100%!important;min-width:0!important;max-width:none!important;height:auto!important;min-height:0!important;background:transparent!important;box-shadow:none!important'
-        frame.srcdoc = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; style-src 'unsafe-inline'; font-src data: blob:; base-uri 'none'; form-action 'none'"><style>body{${typography}}html{margin:0;padding:0;background:transparent}.hcd-opaque-content{display:flow-root;content-visibility:visible;contain:none}</style><style id="canonical-styles"></style><style>.hcd-opaque-content{display:flow-root!important;content-visibility:visible!important;contain:none!important}img[data-hcd-picture-action]{cursor:pointer}img[data-hcd-picture-action]:is(:hover,:focus-visible){outline:2px solid #327e6e;outline-offset:3px}</style></head><body style="${embeddedPage}"><section class="hcd-chunk hcd-opaque-content"></section></body></html>`
+        frame.srcdoc = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; style-src 'unsafe-inline'; font-src data: blob; base-uri 'none'; form-action 'none'"><style>body{${typography}}html{margin:0;padding:0;background:transparent}.hcd-opaque-content{display:flow-root;content-visibility:visible;contain:none}</style><style id="canonical-styles"></style><style>.hcd-opaque-content{position:relative;display:flow-root!important;content-visibility:visible!important;contain:none!important}img[data-hcd-picture-action],[data-hcd-picture-grip]{cursor:grab;touch-action:none}img[data-hcd-picture-action]:is(:hover,:focus-visible){outline:2px solid #327e6e;outline-offset:3px}img[data-hcd-picture-dragging]{visibility:hidden}[data-hcd-picture-grip]{position:absolute;z-index:3;display:grid;place-content:center;width:21px;height:21px;padding:0;color:#146559;background:#fff;border:1px solid #327e6e;border-radius:4px;font:14px system-ui;opacity:0}.hcd-opaque-content:hover [data-hcd-picture-grip],[data-hcd-picture-grip]:focus-visible{opacity:1}</style></head><body style="${embeddedPage}"><section class="hcd-chunk hcd-opaque-content"></section></body></html>`
         return { dom, ignoreMutation: () => true,
           stopEvent: event => event.target === frame || event.target instanceof Node && !!dom.querySelector('[data-hcd-table-controls]')?.contains(event.target),
           update(next) {
@@ -165,7 +182,7 @@ export function opaquePreviewExtension(session: Session, locale: EditorLocale = 
             else table?.sync()
             return true
           },
-          destroy() { disposed = true; generation++; table?.destroy(); controls?.destroy(); observer?.disconnect(); frame.onload = null; urls.forEach(url => URL.revokeObjectURL(url)) },
+          destroy() { disposed = true; generation++; table?.destroy(); controls?.destroy(); removePictureDrag?.(); observer?.disconnect(); frame.onload = null; urls.forEach(url => URL.revokeObjectURL(url)) },
         }
       }
     },

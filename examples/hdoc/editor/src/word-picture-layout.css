@@ -14,3 +14,36 @@
 .word-picture-fields select { padding: 9px; border: 1px solid var(--line); }
 .word-picture-reset { margin-inline-end: auto; }
 .hcd-surface .word-picture-dialog [role="alert"] { margin-top: 12px; color: var(--danger, #ac3636); }
+.word-picture-drag-preview,
+.word-picture-drop-caret {
+  position: fixed;
+  z-index: 10000;
+  pointer-events: none;
+}
+
+.word-picture-drag-preview {
+  opacity: .72;
+  outline: 2px solid #327e6e;
+  outline-offset: 2px;
+}
+
+.word-picture-drag-preview[data-valid-drop="false"] {
+  opacity: .35;
+}
+
+.word-picture-drag-preview[data-pending-drop="true"] {
+  opacity: 1;
+  outline: 0;
+}
+
+.word-picture-drag-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.word-picture-drop-caret {
+  width: 3px;
+  border-radius: 2px;
+  background: #327e6e;
+}

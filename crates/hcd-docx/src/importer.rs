@@ -5719,6 +5719,21 @@ fn is_safe_fragment_character(character: char) -> bool {
     character.is_alphanumeric() || matches!(character, '_' | '-' | '.' | ':')
 }
 
+pub(crate) fn paragraph_block_id(
+    document_id: &str,
+    part: &str,
+    paragraph_id: Option<&str>,
+    ordinal: u64,
+) -> String {
+    let ordinal = ordinal.to_string();
+    stable_node_id(&[
+        document_id,
+        part,
+        "paragraph",
+        paragraph_id.unwrap_or(&ordinal),
+    ])
+}
+
 fn finish_paragraph(
     document_id: &str,
     part: &str,
@@ -5727,11 +5742,12 @@ fn finish_paragraph(
     paragraph_numbering: &BTreeMap<String, (String, Option<String>)>,
     numbering_state: &mut NumberingState,
 ) -> RenderedBlock {
-    let identity = paragraph
-        .paragraph_id
-        .clone()
-        .unwrap_or_else(|| paragraph.ordinal.to_string());
-    let block_id = stable_node_id(&[document_id, part, "paragraph", &identity]);
+    let block_id = paragraph_block_id(
+        document_id,
+        part,
+        paragraph.paragraph_id.as_deref(),
+        paragraph.ordinal,
+    );
     let mut effective_format = paragraph.format.clone();
     if let Some((number_id, level)) = effective_format
         .style_id
@@ -6460,7 +6476,10 @@ fn relationship_part_path(source_part: &str) -> String {
     }
 }
 
-pub(super) fn resolve_relationship_target(source_part: &str, target: &str) -> Result<String, HcdError> {
+pub(super) fn resolve_relationship_target(
+    source_part: &str,
+    target: &str,
+) -> Result<String, HcdError> {
     let source_parent = Path::new(source_part)
         .parent()
         .unwrap_or_else(|| Path::new(""));
