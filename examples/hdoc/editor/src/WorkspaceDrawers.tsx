@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 
 /** Shared keyboard dismissal. Narrow screens show one docked pane at a time. */
-export function WorkspaceDrawers({ leftOpen, rightOpen, onCloseLeft, onCloseRight }: {
-  leftOpen: boolean; rightOpen: boolean; onCloseLeft: () => void; onCloseRight: () => void
+export function WorkspaceDrawers({ leftOpen, rightOpen, preferLeftOnMount = false, onCloseLeft, onCloseRight }: {
+  leftOpen: boolean; rightOpen: boolean; preferLeftOnMount?: boolean; onCloseLeft: () => void; onCloseRight: () => void
 }) {
   const root = useRef<HTMLSpanElement>(null)
-  const previous = useRef({ leftOpen, rightOpen })
+  const previous = useRef<{ leftOpen: boolean; rightOpen: boolean } | null>(null)
   const callbacks = useRef({ onCloseLeft, onCloseRight })
   callbacks.current = { onCloseLeft, onCloseRight }
   const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 900px)').matches)
@@ -17,18 +17,18 @@ export function WorkspaceDrawers({ leftOpen, rightOpen, onCloseLeft, onCloseRigh
   }, [])
   useEffect(() => {
     const last = previous.current
-    previous.current = { leftOpen, rightOpen }
     if (mobile && leftOpen && rightOpen) {
-      if (!last.leftOpen) callbacks.current.onCloseRight()
+      if (last ? !last.leftOpen : preferLeftOnMount) callbacks.current.onCloseRight()
       else callbacks.current.onCloseLeft()
       return
     }
+    previous.current = { leftOpen, rightOpen }
     const host = root.current?.closest<HTMLElement>('.workspace, .image-workspace')
     if (!host) return
     const side = leftOpen ? 'left' : rightOpen ? 'right' : null
     const drawer = host.querySelector<HTMLElement>(side === 'left' ? '.outline-panel:not([hidden])' : '.workspace-sidebar:not([hidden])')
     if (!side) {
-      if (mobile && (last.leftOpen || last.rightOpen)) host.querySelector<HTMLButtonElement>(last.leftOpen ? '.left-sidebar-toggle' : '.right-sidebar-toggle')?.focus({ preventScroll: true })
+      if (mobile && (last?.leftOpen || last?.rightOpen)) host.querySelector<HTMLButtonElement>(last.leftOpen ? '.left-sidebar-toggle' : '.right-sidebar-toggle')?.focus({ preventScroll: true })
       return
     }
     if (mobile) drawer?.querySelector<HTMLButtonElement>('.panel-close, .image-drawer-head button')?.focus({ preventScroll: true })
@@ -46,6 +46,6 @@ export function WorkspaceDrawers({ leftOpen, rightOpen, onCloseLeft, onCloseRigh
     }
     window.addEventListener('keydown', keydown)
     return () => window.removeEventListener('keydown', keydown)
-  }, [leftOpen, rightOpen, mobile])
+  }, [leftOpen, rightOpen, mobile, preferLeftOnMount])
   return <span ref={root} hidden aria-hidden="true" />
 }
