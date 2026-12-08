@@ -17,6 +17,7 @@ export type Session = {
   displayName?: string
   collaborationEpoch?: number
   hostIntegration?: boolean
+  workspaceManaged?: boolean
   hideNativeChat?: boolean
   canvasLayout?: 'panel' | 'fill'
   /** The host tab already displays the file name. */

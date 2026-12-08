@@ -21,7 +21,8 @@ import { AgentPanel, useAgentWorkspace } from '../AgentActivityLayer.tsx'
 import { useDocumentViewState } from '../DocumentViewState.tsx'
 import { useWorkflowPreparation } from '../WorkflowWorkspace.tsx'
 import { WorkspacePanel, WorkspacePanelControls } from '../WorkspacePanel.tsx'
-import { HostPublicationControl, permits } from '../HostIntegration.tsx'
+import { HostPublicationControl, permits, useHostPolicy } from '../HostIntegration.tsx'
+import { editorNoticeText } from '../ErrorToast.tsx'
 import { DocumentVisitorIdentity, ShareControl } from '../DocumentSharing.tsx'
 import { EmbedSelection, EmbedSpecRewrite } from '../embedSelection'
 import { CanvasCursorChat, type CursorBubble } from './CanvasCursorChat'
@@ -117,13 +118,13 @@ export function CanvasWorkspace({ session, onClose }: { session: Session; onClos
   nativeEditor.current = editor
   const connection = useRef<CanvasConnection | null>(null)
   const lastUI = useRef<CanvasElement[]>([]), updating = useRef(false)
-  // Preview geometry belongs to the authorized viewer. Merely opening a linked
   const drawingStroke = useRef(false)
   const [strokeActive, setStrokeActive] = useState(false)
   const finishStrokeFrame = useRef<number | null>(null)
   useEffect(() => () => {
     if (finishStrokeFrame.current !== null) cancelAnimationFrame(finishStrokeFrame.current)
   }, [])
+  // Preview geometry belongs to the authorized viewer. Merely opening a linked
   // file must not write source-dependent measurements into the shared board.
   const resourceSizes = useMemo(() => new Map<string, { key: string; width: number; height: number }>(), [session.documentId, session.token])
   const fitResource = useCallback((id: string, key: string, width: number, height: number) => {
@@ -544,7 +545,6 @@ export function CanvasWorkspace({ session, onClose }: { session: Session; onClos
     lastApp.current = { viewBackgroundColor: appState.viewBackgroundColor, gridSize: appState.gridSize }
   }, [savedView, saveView])
   const flush = async () => connection.current?.flush() ?? null
-  const startDrawing = (brush:HandBrush) => {
   const finishPointer = () => {
     if (!drawingStroke.current) {
       queueMicrotask(() => { void flush().catch(() => {}) })
@@ -560,6 +560,7 @@ export function CanvasWorkspace({ session, onClose }: { session: Session; onClos
       void flush().catch(() => {})
     })
   }
+  const startDrawing = (brush:HandBrush) => {
     if(!editor || !canEdit) return
     setRegionSelection(null);setSelectingRegion(false)
     editor.setActiveTool({type:'freedraw'})
@@ -813,14 +814,25 @@ export function CanvasWorkspace({ session, onClose }: { session: Session; onClos
   },[state?.scene?.elements])
   const draftRecovery = !!state?.recovery.length && <CanvasDraftRecovery key={state.recovery[0].namespace} drafts={state.recovery} epoch={epoch} visible={visible} writable={canEdit} busy={state.pending}
       restore={async draft => { await connection.current?.recover(draft) }} />
+  const { syncNotice } = useHostPolicy()
+  const draftActions = state?.pending && <>
+    <button onClick={() => void connection.current?.retry().catch(() => {})}>重试保存</button>
+    <button onClick={() => { const scene = connection.current?.optimistic(); if (scene) download(new Blob([JSON.stringify(scene)]), '画布草稿.excalidraw') }}>下载草稿</button>
+    <button onClick={() => void connection.current?.discard().catch(error => setNotice(String(error)))}>读取协作版本</button>
+  </>
+  const inlineNotice = state?.error || notice ? editorNoticeText(state?.error || notice)
+    : syncNotice || (state?.pending ? state.status : '')
   return <SpecCollaboration.Provider value={{peers:visibleSpecPeers,report:reportSpec,release:releaseSentence,active:visible,receipts,undo:undoSentence,rewrite:canEdit&&(aiAllowed || (session.hideNativeChat && !!hostRewrite))?askSentence:undefined}}><div ref={workspaceRef} className="workspace semantic-workspace canvas-workspace" data-format="excalidraw" data-layout={fill ? 'fill' : undefined} data-focus={focused} data-document-scope={session.scope} data-paused={stickerMotionPaused} data-canvas-document={session.documentId} data-canvas-revision={state?.snapshot?.revision}>
     <header className="editor-header canvas-header">
       {!fill && <div className="document-identity"><button className="icon-button back-library" aria-label="返回文档库" title="返回文档库" onClick={onClose}><ArrowLeft size={18} /></button><div className="document-title"><strong title={session.title || session.documentId}>{session.title || session.documentId}</strong><small>工作空间 / 自由画布 · r{state?.snapshot?.revision ?? '…'}</small></div><span className="status" role="status"><Check size={13} />{state?.status || '正在打开画布'}</span></div>}
       <div className="header-actions">{fill && draftRecovery}<details ref={peopleMenu} className="board-people"><summary aria-label="查看在线协作者"><span className="canvas-connection" data-connected={state?.connected} data-paused={stickerMotionPaused}>{avatar && <span className="canvas-self-avatar" data-avatar={avatar} aria-label="我的协作头像"><StickerIllustration motif={avatar} motion="auto"/></span>}{[...peers].filter(([,peer])=>isAvatar(peer.avatar)).slice(0,3).map(([id,peer])=><span key={id} className="canvas-self-avatar" title={peer.name || '协作者'} data-peer-avatar={peer.avatar}><StickerIllustration motif={peer.avatar!} motion="auto"/></span>)}<i />{state?.connected ? '实时协作已连接' : '正在连接协作'}<small>{peers.size + 1-agentsHere} 人{agentsHere>0 ? ' · '+agentsHere+' Agent' : ''}</small></span></summary><div className="board-people-list"><strong>在线协作者</strong><span>{session.displayName||session.userId||'我'} · 我</span>{[...peers].map(([id,peer])=><button key={id} disabled={!peer.viewport} aria-label={'跟随 '+peer.name} onClick={()=>follow(following===id?'':id)}>{peer.name||'协作者'}<small>{following===id?'返回我的视图':peer.actorKind==='agent'?'Agent':'跟随'}</small></button>)}</div></details><ShareControl /><AppearanceSelect />
         {resourceWorkspace && session.scope === 'write' && <button className="canvas-resource-insert" disabled={!resourceInsertReady} onClick={() => setResourcePicker(true)}><Plus size={16} />插入资源</button>}
         {session.scope === 'write' && permits(session, 'document.edit') && <button className="canvas-resource-insert" aria-label={session.hideNativeChat ? '画布排版' : 'AI 创作'} title={session.hideNativeChat ? '画布排版' : 'AI 创作'} disabled={!state?.ready || state.pending} onClick={() => setComposeOpen(true)}><Sparkles size={16} /><span>{session.hideNativeChat ? '画布排版' : 'AI 创作'}</span></button>}
-        {session.scope === 'write' && <button className="icon-button canvas-save" aria-label="保存画布" title="保存画布" onClick={() => void flush().catch(error => setNotice(String(error)))}><Save size={17} /></button>}
+        {session.scope === 'write' && <button className="icon-button canvas-save" aria-label="保存画布" title="保存画布" onClick={() => void flush().catch(error => { if (!session.workspaceManaged) setNotice(String(error)) })}><Save size={17} /></button>}
         <HostPublicationControl session={session} revision={state?.snapshot?.revision ?? null} beforeSave={flush} />
+        {session.workspaceManaged && (state?.error && draftActions
+          ? <details className="canvas-sync-recovery"><summary>{state.status}</summary><div>{draftActions}</div></details>
+          : inlineNotice && <span className="canvas-sync-status" role="status">{inlineNotice}</span>)}
         {aiAllowed && <button className="collaboration-trigger" aria-label="AI 协作" aria-pressed={panelOpen && !focused} onClick={() => { setFocused(false); setPanelOpen(!panelOpen || focused) }}><AgentCompanionMark size={20} state={busy ? 'active' : 'idle'} />协作</button>}
         <button className="icon-button focus-trigger" aria-label={focused ? '退出专注模式' : '专注模式'} title={focused ? '退出专注模式' : '专注模式'} aria-pressed={focused} onClick={() => setFocused(value => !value)}>{focused ? <Minimize2 size={17} /> : <Maximize2 size={17} />}</button>
         {(permits(session, 'document.download') || permits(session, 'document.export')) && <details className="export-control canvas-export-control" ref={exportMenu}>
@@ -833,7 +845,7 @@ export function CanvasWorkspace({ session, onClose }: { session: Session; onClos
         </details>}
       </div>
     </header>
-    {(state?.error || notice) && <div role="alert" className="canvas-notice"><span>{state?.error || notice}</span>{state?.pending && <><button onClick={() => void connection.current?.retry().catch(() => {})}>重试保存</button><button onClick={() => { const scene = connection.current?.optimistic(); if (scene) download(new Blob([JSON.stringify(scene)]), '画布草稿.excalidraw') }}>下载草稿</button><button onClick={() => void connection.current?.discard().catch(error => setNotice(String(error)))}>读取协作版本</button></>}<button aria-label="关闭提示" onClick={() => setNotice('')}><X size={14} /></button></div>}
+    {!session.workspaceManaged && (state?.error || notice) && <div role="alert" className="canvas-notice"><span>{state?.error || notice}</span>{draftActions}<button aria-label="关闭提示" onClick={() => setNotice('')}><X size={14} /></button></div>}
     <div className="layout editor-layout canvas-work-area">
       <main className="content-shell canvas-surface" aria-label="自由画布" onPointerCancelCapture={() => { if (drawingStroke.current) finishPointer() }} data-inspecting={showStyles} data-paper="dots" data-selected-reference={!!selectedReference}
         style={{'--board-paper-color':paperBackground(state?.scene?.appState.viewBackgroundColor),'--board-dot-step':(16*camera.zoom*2**Math.max(0, Math.ceil(Math.log2(.5/camera.zoom))))+'px','--board-dot-x':camera.x*camera.zoom+'px','--board-dot-y':camera.y*camera.zoom+'px'} as React.CSSProperties}>

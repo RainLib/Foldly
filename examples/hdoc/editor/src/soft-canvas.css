@@ -101,6 +101,8 @@
 .hcd-surface .editor-statusbar>span { display:flex; align-items:center; gap:7px; }
 .hcd-surface .editor-statusbar .document-view-toggle { padding:2px 4px; border:0; border-radius:4px; background:transparent; color:inherit; font:inherit; cursor:pointer; }
 .hcd-surface .editor-statusbar .document-view-toggle:hover,.hcd-surface .editor-statusbar .document-view-toggle:focus-visible { background:var(--accent-soft); color:var(--ink); }
+.hcd-surface .editor-inline-notice { display:flex; align-items:center; gap:8px; padding:4px 12px; color:var(--muted); font-size:12px; }
+.hcd-surface .editor-inline-notice .toast-dismiss { position:static; border:0; background:transparent; color:inherit; }
 .hcd-surface .status-dot { display:inline-block; width:5px; height:5px; flex:none; border-radius:50%; background:var(--accent); }
 .hcd-surface .document-search { background:var(--surface); border-radius:16px; margin-bottom:12px; border:0; }
 .hcd-surface .floating-settings { background:var(--surface); border-radius:12px; color:var(--accent)!important; }

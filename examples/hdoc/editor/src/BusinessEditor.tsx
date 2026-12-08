@@ -71,9 +71,9 @@ export function BusinessEditor({ fileId, shared }: { fileId: string; shared?: { 
     <div className="shared-access-actions"><button onClick={() => { sessionId.current = crypto.randomUUID(); setBlocked(false); setError(''); setRetry(value => value + 1) }}>重新打开</button><a href={`/?returnTo=${encodeURIComponent(returnTo)}`}>登录受邀账号</a><a href="/public">浏览公开文档</a></div>
   </div></main>
   return <div className="business-editor" style={{ height: '100dvh', display: 'flex', flexDirection: 'column' }}>
-    {error && <div role="alert" className="shared-session-notice">{error} 文档仍保留在当前页面，将自动重试连接。</div>}
+    {error && <div role="status" className="shared-session-notice">正在重新连接</div>}
     {launch ? <DocumentSharingProvider fileId={fileId} canManage={launch.canManage} actor={launch.actor} sharedUrl={launch.sharing?.url}>
-      <div style={{ flex: 1, minHeight: 0 }}><EmbeddedHcdEditor documentId={launch.documentId} title={launch.fileName} token={launch.token} apiUrl="/v1/documents" collabUrl={websocket.href} locale="zh-CN" onClose={() => { location.href = isShared ? '/public' : `/#/documents/${encodeURIComponent(fileId)}` }} /></div>
+      <div style={{ flex: 1, minHeight: 0 }}><EmbeddedHcdEditor documentId={launch.documentId} title={launch.fileName} token={launch.token} apiUrl="/v1/documents" collabUrl={websocket.href} locale="zh-CN" workspaceManaged onClose={() => { location.href = isShared ? '/public' : `/#/documents/${encodeURIComponent(fileId)}` }} /></div>
     </DocumentSharingProvider> : <main className="shared-access-state"><div><FileText size={28} /><h1>正在打开文档</h1><p role="status">正在核对访问权限…</p>{isShared && <p>通过分享链接直接访问，无需注册账号。</p>}</div></main>}
   </div>
 }

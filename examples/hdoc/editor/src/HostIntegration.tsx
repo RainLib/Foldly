@@ -2,18 +2,18 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { CloudUpload, LoaderCircle } from 'lucide-react'
 import { api, type Session } from './api.ts'
 import { LocalText } from './sourceLocale.tsx'
+import { forgetPublication, publicationKey, readPublication, rememberPublication, submitPublication, useAutomaticPublication,
+  type PublicationAttempt, type PublicationResult } from './hostPublication.ts'
 import './host-integration.css'
 
 type HostStatus = {
   externalFileId: string; fileName: string; importBaseVersion: string; externalVersion: string
   revision: number; lastPublishedRevision: number | null; pending: boolean
   operations: string[]; exportFormats: string[]; sessionExpiresAt: number
-  pendingPublication?: Attempt | null
+  pendingPublication?: PublicationAttempt | null
 }
-type Attempt = { publicationId: string; expectedRevision: number; exportMode: string }
-type Result = { state: string; revision: number; fidelity?: { level?: string; warnings?: { code: string; message: string }[]; dropped?: string[]; flattened?: string[] }; error?: string; canStartNew?: boolean; receipt?: { externalVersion: string } }
-const HostContext = createContext<{ status: HostStatus | null; refresh: () => Promise<void>; permits: (operation: string) => boolean }>({
-  status: null, refresh: async () => {}, permits: () => true,
+const HostContext = createContext<{ status: HostStatus | null; refresh: () => Promise<void>; permits: (operation: string) => boolean; syncNotice: string }>({
+  status: null, refresh: async () => {}, permits: () => true, syncNotice: '',
 })
 export const useHostPolicy = () => useContext(HostContext)
 export const permits = (session: Session, operation: string) => !session.hostIntegration || !!session.operations?.includes(operation)
@@ -45,28 +45,30 @@ export function HostIntegrationBoundary({ session, children }: { session: Sessio
     ...session, operations, title: status?.fileName || session.title,
     scope: operations?.includes('document.edit') && session.scope === 'write' ? 'write' : 'read',
   } : session, [session, operations, status?.fileName])
-  const policy = useMemo(() => ({ status, refresh, permits: (op: string) => permits(effective, op) }), [effective, refresh, status])
+  const publicationNotice = useAutomaticPublication(effective, status, refresh)
+  const syncNotice = session.workspaceManaged && error ? '正在重新连接' : publicationNotice
+  const policy = useMemo(() => ({ status, refresh, permits: (op: string) => permits(effective, op), syncNotice }), [effective, refresh, status, syncNotice])
   return <HostContext.Provider value={policy}><div className="host-integration-boundary"
     onCopyCapture={event => { if (!permits(effective, 'document.copy')) event.preventDefault() }}
     onKeyDownCapture={event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'p' && !permits(effective, 'document.print')) event.preventDefault() }}>
-    {error && <p className="host-session-notice" role="alert">无法确认业务权限，已暂停编辑。请从业务系统重新连接；已保存内容和受保护草稿会保留。</p>}
+    {error && !session.workspaceManaged && <p className="host-session-notice" role="alert">无法确认业务权限，已暂停编辑。请从业务系统重新连接；已保存内容和受保护草稿会保留。</p>}
     {children(effective)}
   </div></HostContext.Provider>
 }
 
-export function HostPublicationControl({ session, revision, beforeSave }: { session: Session; revision: number | null; beforeSave?: () => Promise<number | null> }) {
+type PublicationControlProps = { session: Session; revision: number | null; beforeSave?: () => Promise<number | null> }
+export function HostPublicationControl(props: PublicationControlProps) {
+  if (!props.session.hostIntegration || props.session.workspaceManaged) return null
+  return <ManualPublicationControl {...props} />
+}
+
+function ManualPublicationControl({ session, revision, beforeSave }: PublicationControlProps) {
   const { status, refresh } = useHostPolicy()
-  const key = `officecli-publication:${session.userId}:${session.documentId}`
-  const [attempt, setAttempt] = useState<Attempt | null>(() => {
-    try {
-      const value = JSON.parse(sessionStorage.getItem(key) || 'null') as Attempt | null
-      return value && /^[a-f0-9-]{36}$/.test(value.publicationId) && Number.isSafeInteger(value.expectedRevision)
-        && ['source-backed', 'semantic', 'visual'].includes(value.exportMode) ? value : null
-    } catch { return null }
-  })
+  const key = publicationKey(session)
+  const [attempt, setAttempt] = useState<PublicationAttempt | null>(() => readPublication(key))
   const [mode, setMode] = useState('source-backed')
   const [busy, setBusy] = useState(false), [message, setMessage] = useState('')
-  const [result, setResult] = useState<Result | null>(null)
+  const [result, setResult] = useState<PublicationResult | null>(null)
   useEffect(() => {
     if (!attempt && status?.pendingPublication && result?.state !== 'committed') setAttempt(status.pendingPublication)
   }, [attempt, status?.pendingPublication, result?.state])
@@ -82,36 +84,21 @@ export function HostPublicationControl({ session, revision, beforeSave }: { sess
         if (manifest.revision === status?.lastPublishedRevision) { setMessage('当前工作区内容已经回写业务系统。'); return }
         current = { publicationId: crypto.randomUUID(), expectedRevision: manifest.revision, exportMode: mode }
         setAttempt(current)
-        try { sessionStorage.setItem(key, JSON.stringify(current)) } catch { /* Server intent is durable. */ }
+        rememberPublication(key, current)
       }
-      const auth = await (await api(session, '/auth')).json() as { collaborationEpoch: number }
-      const response = await fetch(`${session.apiUrl || '/v1/documents'}/${encodeURIComponent(session.documentId)}/publications`, {
-        method: 'POST', headers: { Authorization: `Bearer ${session.accessToken?.() || session.token}`, 'Content-Type': 'application/json',
-          'X-HCD-Collaboration-Epoch': String(auth.collaborationEpoch) }, body: JSON.stringify(current),
-      })
-      const value = await response.json() as Result & { error?: string }
-      if (!value.state) {
-        // Only discard an attempt when the server confirms it never recorded it.
-        // A lost response must keep the same publication ID for safe recovery.
-        if ([400, 409].includes(response.status)) {
-          const record = await fetch(`${session.apiUrl || '/v1/documents'}/${encodeURIComponent(session.documentId)}/publications/${current.publicationId}`, {
-            headers: { Authorization: `Bearer ${session.accessToken?.() || session.token}` },
-          })
-          if (record.status === 404) {
-            setAttempt(null)
-            try { sessionStorage.removeItem(key) } catch { /* Optional preference. */ }
-          }
-        }
-        throw new Error(value.error || `回写请求失败（${response.status}）`)
+      const { result: value, missing, error } = await submitPublication(session, current)
+      if (!value) {
+        if (missing) { setAttempt(null); forgetPublication(key, current) }
+        throw new Error(error)
       }
       setResult(value)
       if (value.state === 'committed') {
         setAttempt(null)
-        try { sessionStorage.removeItem(key) } catch { /* Optional browser preference. */ }
+        forgetPublication(key, current)
         setMessage(`工作区 r${value.revision} 已回写为业务版本 ${value.receipt?.externalVersion || ''}`)
         window.dispatchEvent(new CustomEvent('officecli:publication', { detail: { documentId: session.documentId, ...value } }))
       } else {
-        if (value.canStartNew) { setAttempt(null); try { sessionStorage.removeItem(key) } catch { /* Optional preference. */ } }
+        if (value.canStartNew) { setAttempt(null); forgetPublication(key, current) }
         setMessage(value.state === 'retrying' ? '业务系统尚未确认。请重试同一次回写，不会另建发布任务。'
         : value.state === 'conflict' ? '业务版本存在冲突，内容已保留，请由业务系统处理。'
           : value.error || '回写尚未完成，内容已保留。')
@@ -120,7 +107,6 @@ export function HostPublicationControl({ session, revision, beforeSave }: { sess
     } catch (cause) { setMessage(String(cause)) }
     finally { setBusy(false) }
   }
-  if (!session.hostIntegration) return null
   const canExport = permits(session, 'document.download') || permits(session, 'document.export')
   if (!writable && !canExport && !permits(session, 'history.view')) return null
   return <details className="host-publication" data-publication-state={result?.state || (status?.pending ? 'pending' : 'saved')}>

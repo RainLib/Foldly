@@ -2123,6 +2123,6 @@ export function UniverViewer({ session, onClose, embedded }: { session: Session;
       count={showRowContext ? { label: '插入行数', value: rowInsertCount, onChange: value => { setRowInsertCount(value); if (error.includes('插入行数必须')) setError('') } } : undefined}
       onClose={() => setContextMenu(null)} />}
     <EditorStatusbar mode={localizeSource(locale, "工作簿视图")} format={session.format} revision={revision} readOnly={!editing} status={editing ? headerStatus : '已同步'} draftProtection={session.scope === 'write' ? inputProtection.status : undefined} />
-    {error && <ErrorToast message={error} onClose={() => setError('')} />}
+    {error && <ErrorToast inline={session.workspaceManaged} message={error} onClose={() => setError('')} />}
   </div>
 }

@@ -25,6 +25,8 @@ export type EmbeddedHcdEditorProps = {
   canvasLayout?: 'panel' | 'fill'
   /** The host tab already displays the file name. */
   integratedToolbar?: boolean
+  /** Foldly saves workspace files and reports sync state in place. */
+  workspaceManaged?: boolean
   /** Optional host element for the editor's live collaborator avatars. */
   presenceContainer?: HTMLElement | null
   onPreparationChange?: PreparationListener
@@ -44,7 +46,7 @@ export function EmbeddedHcdEditor(props: EmbeddedHcdEditorProps) {
   return <I18nProvider initialLocale={props.locale} onLocaleChange={props.onLocaleChange}><AppearanceProvider localControls={props.appearance === undefined || !!props.onAppearanceChange} appearance={props.appearance} onAppearanceChange={props.onAppearanceChange}><EmbeddedContent key={JSON.stringify([props.apiUrl, props.documentId])} {...props} /></AppearanceProvider></I18nProvider>
 }
 
-function EmbeddedContent({ documentId, title, token, apiUrl, collabUrl, onClose, onError, chatPanel, canvasLayout, integratedToolbar, presenceContainer, onSelectionChange, onSpecRewriteRequest, onPreparationChange, committedRevision }: EmbeddedHcdEditorProps) {
+function EmbeddedContent({ documentId, title, token, apiUrl, collabUrl, onClose, onError, chatPanel, canvasLayout, integratedToolbar, workspaceManaged, presenceContainer, onSelectionChange, onSpecRewriteRequest, onPreparationChange, committedRevision }: EmbeddedHcdEditorProps) {
   const { theme } = useAppearance()
   const { locale, t } = useI18n()
   const liveToken = useRef(token); liveToken.current = token
@@ -71,7 +73,7 @@ function EmbeddedContent({ documentId, title, token, apiUrl, collabUrl, onClose,
     return () => { active = false }
   }, [documentId, title, token, apiUrl, collabUrl])
   const hideNativeChat = chatPanel !== undefined
-  const effective = useMemo(() => session && ({ ...session, locale, hideNativeChat, canvasLayout, integratedToolbar }), [session, locale, hideNativeChat, canvasLayout, integratedToolbar])
+  const effective = useMemo(() => session && ({ ...session, locale, hideNativeChat, canvasLayout, integratedToolbar, workspaceManaged }), [session, locale, hideNativeChat, canvasLayout, integratedToolbar, workspaceManaged])
   useRegisterEmbeddedSession(effective)
   return <CollaboratorPresenceContainer.Provider value={presenceContainer ?? null}>
     <div className="hcd-surface hcd-embedded" data-host-chat={chatPanel ? 'open' : undefined} data-host-back={onClose ? undefined : 'hidden'} data-theme={theme} lang={locale}>

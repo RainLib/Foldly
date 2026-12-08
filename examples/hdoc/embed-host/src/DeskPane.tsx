@@ -106,6 +106,7 @@ export const DeskPane = forwardRef<
           chatPanel={false}
           canvasLayout="fill"
           integratedToolbar
+          workspaceManaged
           presenceContainer={visible ? presenceContainer : null}
           onPreparationChange={register}
           onSelectionChange={report}

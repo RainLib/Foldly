@@ -84,6 +84,9 @@ export class CanvasConnection {
   }
   private async connect() {
     if (this.stopped) return
+    const refresh = () => { void this.refresh().catch(error => {
+      if (!this.session().workspaceManaged) this.notify({ error: String(error) })
+    }) }
     try {
       await receiveEvents(this.session(), this.abort.signal, event => {
         if (event.type === 'presence' || event.type === 'reactions') { if (event.clientId !== this.clientId) this.presence(event); return }
@@ -91,7 +94,7 @@ export class CanvasConnection {
           const current = this.state.snapshot
           if (event.rewriteOwner || event.undoRevision) this.presence(event)
           if (!current || (event.revision ?? -1) <= current.revision) return
-          if (event.revision !== current.revision + 1) { void this.refresh().catch(error => this.notify({ error: String(error) })); return }
+          if (event.revision !== current.revision + 1) { refresh(); return }
           const removed = new Set(event.removedIds || []), incoming = new Map((event.elements || []).map(element => [element.id, element]))
           const elements = current.scene.elements.filter(element => !removed.has(element.id)).map(element => { const next = incoming.get(element.id); incoming.delete(element.id); return next || element })
           elements.push(...incoming.values())
@@ -103,11 +106,11 @@ export class CanvasConnection {
           return
         }
         if (event.type === 'heartbeat') {
-          if (event.revision !== this.state.snapshot?.revision || event.collaborationEpoch !== this.state.snapshot?.collaborationEpoch) void this.refresh().catch(error => this.notify({ error: String(error) }))
+          if (event.revision !== this.state.snapshot?.revision || event.collaborationEpoch !== this.state.snapshot?.collaborationEpoch) refresh()
           return
         }
         this.notify({ connected: true })
-        void this.refresh().catch(error => this.notify({ error: String(error) }))
+        refresh()
       })
     } catch { /* A reconnect reads a fresh snapshot; queued local operations stay intact. */ }
     if (!this.stopped) { this.notify({ connected: false }); this.reconnect = setTimeout(() => void this.connect(), 1500) }
@@ -159,7 +162,7 @@ export class CanvasConnection {
     this.sending = (async () => {
       await this.journal?.flush()
       const post = async (value: Batch) => {
-        const response = await api(this.session(), '/canvas/patch', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-HCD-Collaboration-Epoch': String(epoch) }, body: JSON.stringify(value) })
+        const response = await api(this.session(), '/canvas/patch', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-HCD-Collaboration-Epoch': String(epoch) }, body: JSON.stringify(value), signal: AbortSignal.timeout(60_000) })
         return (await response.json() as { revision: number }).revision
       }
       let revision: number
@@ -195,7 +198,19 @@ export class CanvasConnection {
       this.protect(); await this.journal?.flush()
       this.notify({ scene: this.optimistic(), status: this.pending.length ? '有未保存修改' : '已保存' })
       return revision
-    })().catch(error => { this.paused = true; this.notify({ status: '草稿已保留', error: String(error) }); throw error }).finally(() => { this.sending = null })
+    })().catch(error => {
+      const transient = error instanceof ApiResponseError ? error.status >= 500 || [408, 429].includes(error.status)
+        : error instanceof Error && (error.name === 'TimeoutError' || error instanceof TypeError && /fetch|network|load failed/i.test(error.message))
+      if (this.session().workspaceManaged && transient && !this.paused && !this.stopped) {
+        this.notify({ status: '正在重试保存', error: '' })
+        clearTimeout(this.timer)
+        this.timer = setTimeout(() => { if (!this.paused && !this.stopped) void this.flush().catch(() => {}) }, 4_000)
+      } else {
+        this.paused = true
+        this.notify({ status: '草稿已保留', error: String(error) })
+      }
+      throw error
+    }).finally(() => { this.sending = null })
     const revision = await this.sending
     return this.pending.length ? this.flush() : revision
   }

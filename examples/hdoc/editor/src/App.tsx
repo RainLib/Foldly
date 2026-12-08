@@ -560,7 +560,7 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
   }, [editor, readOnly, historyActive, ydoc, editorSynced])
   useEffect(() => {
     let active = true
-    const connection = ({ status: next }: { status: string }) => setStatus(next === 'connected' ? '已连接' : '连接中')
+    const connection = ({ status: next }: { status: string }) => setStatus(next === 'connected' ? '已连接' : hasSynced.current ? '正在重新连接' : '连接中')
     const saveState = ({ payload }: { payload: string }) => {
       let message: { type?: string; status?: string; revision?: number }
       try { message = JSON.parse(payload) } catch { return }
@@ -568,8 +568,8 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
       if (message.status === 'editing') setStatus('编辑中')
       if (message.status === 'saving') setStatus('保存中')
       if (message.status === 'failed') {
-        setStatus('保存失败')
-        setError('自动保存失败，正在重试')
+        setStatus(session.workspaceManaged ? '正在重试保存' : '保存失败')
+        if (!session.workspaceManaged) setError('自动保存失败，正在重试')
       }
       if (message.status === 'saved') {
         setStatus('已保存')
@@ -626,7 +626,7 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
     refreshPresence()
     if (provider.isSynced) synced()
     return () => { active = false; provider.off('status', connection); provider.off('synced', synced); provider.off('stateless', saveState); provider.awareness?.off('change', refreshPresence) }
-  }, [provider, ydoc, localUser, editor])
+  }, [provider, ydoc, localUser, editor, session.workspaceManaged])
   useEffect(() => () => provider.destroy(), [provider])
   useEffect(() => () => ydoc.destroy(), [ydoc])
   useEffect(() => {
@@ -1422,6 +1422,6 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
     {menu && <ContextMenu title="文档选区" x={menu.x} y={menu.y} actions={menu.section ? [explainOnCanvas] : actions} onClose={() => setMenu(null)} />}
     {command && <CommandMenu x={command.x} y={command.y} actions={commandActions} onClose={() => { setCommand(null); editor?.commands.focus() }} />}
     {linkOpen && <div className="hcd-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setLinkOpen(false) }}><div className="hcd-dialog" role="dialog" aria-modal="true" aria-label={localizeSource(locale, "设置链接")}><h2><LocalText source={"设置链接"} /></h2><label><LocalText source={"链接地址"} /><input autoFocus type="url" value={linkHref} onChange={event => setLinkHref(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') applyLink(); if (event.key === 'Escape') setLinkOpen(false) }} placeholder="https://example.com" /></label><div className="hcd-dialog-actions"><button onClick={() => setLinkOpen(false)}><LocalText source={"取消"} /></button><button className="primary" onClick={applyLink}><LocalText source={"应用链接"} /></button></div></div></div>}
-    {error && <ErrorToast message={error} onClose={() => setError('')} />}
+    {error && <ErrorToast inline={session.workspaceManaged} message={error} onClose={() => setError('')} />}
   </div>
 }

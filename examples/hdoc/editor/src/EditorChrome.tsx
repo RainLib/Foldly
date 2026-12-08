@@ -93,7 +93,10 @@ export function EditorStatusbar({ mode, format, revision, readOnly, status, mode
   const { locale } = useI18n()
   const view = localizeSource(locale, mode)
   const next = modeToggle && localizeSource(locale, modeToggle.nextMode)
+  const { syncNotice } = useHostPolicy()
   return <footer className="editor-statusbar"><span><i className="status-dot" />{localizeSource(locale, readOnly ? '可查看' : '可编辑')} · {modeToggle
     ? <button type="button" className="document-view-toggle" aria-label={`${view} · ${next}`} title={next} onClick={modeToggle.toggle}>{view}</button>
-    : view} · {format.toUpperCase()}</span><span>r{revision ?? '…'} · {localizeDynamic(locale, status)}</span><DocumentVisitorIdentity />{draftProtection && <span data-draft-protection={draftProtection} aria-label={localizeSource(locale, '本地草稿保护')}>{localizeSource(locale, { loading: '准备本地草稿', protected: '本地草稿已保护', writing: '正在保护草稿', failed: '本地保护不可用' }[draftProtection])}</span>}<ZoomControls /></footer>
+    : view} · {format.toUpperCase()}</span><span>r{revision ?? '…'} · {localizeDynamic(locale, status)}</span><DocumentVisitorIdentity />{draftProtection && <span data-draft-protection={draftProtection} aria-label={localizeSource(locale, '本地草稿保护')}>{localizeSource(locale, { loading: '准备本地草稿', protected: '本地草稿已保护', writing: '正在保护草稿', failed: '本地保护不可用' }[draftProtection])}</span>}
+    {syncNotice && <span role="status" className="workspace-sync-status"><LocalText source={syncNotice} /></span>}
+    <ZoomControls /></footer>
 }

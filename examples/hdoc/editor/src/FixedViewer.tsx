@@ -1691,7 +1691,7 @@ export function FixedViewer({ session, onClose, embedded }: { session: Session; 
       </WorkspacePanel>}
     </div>
     <EditorStatusbar mode={localizeSource(locale, "页面视图")} format={session.format} revision={displayedRevision} readOnly={readOnly || historical} status={status} draftProtection={session.scope === 'write' ? inputProtection.status : undefined} />
-    {error && <ErrorToast message={error} onClose={() => setError('')} />}
+    {error && <ErrorToast inline={session.workspaceManaged} message={error} onClose={() => setError('')} />}
   </div>
 }
 

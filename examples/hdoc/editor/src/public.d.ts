@@ -49,6 +49,8 @@ export type EmbeddedHcdEditorProps = {
   canvasLayout?: 'panel' | 'fill'
   /** The host tab already displays the file name. */
   integratedToolbar?: boolean
+  /** Foldly saves workspace files and reports sync state in place. */
+  workspaceManaged?: boolean
   /** Optional host element for the editor's live collaborator avatars. */
   presenceContainer?: HTMLElement | null
   onPreparationChange?: (prepare: (() => Promise<unknown>) | null) => void

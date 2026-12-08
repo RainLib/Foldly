@@ -78,6 +78,10 @@
 .hcd-surface .canvas-notice { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:0 0 10px; padding:12px 16px; border:1px solid var(--line); border-radius:16px; background:var(--surface); color:var(--ink); font-size:12px; }
 .hcd-surface .canvas-notice>span { flex:1; }
 .hcd-surface .canvas-notice button { border:0; border-radius:8px; padding:7px 10px; background:var(--accent-soft); color:var(--accent); font-size:11px; }
+.hcd-surface .canvas-sync-status,.hcd-surface .canvas-sync-recovery { color:var(--muted); font-size:11px; }
+.hcd-surface .canvas-sync-recovery { position:relative; }
+.hcd-surface .canvas-sync-recovery summary { cursor:pointer; }
+.hcd-surface .canvas-sync-recovery>div { position:absolute; top:100%; left:0; z-index:3; display:flex; flex-direction:column; width:max-content; padding:4px; border:1px solid var(--line); border-radius:8px; background:var(--surface); }
 .hcd-surface .canvas-history { padding:20px; }
 .hcd-surface .canvas-history>p { font-size:11px; color:var(--muted); line-height:1.8; }
 .hcd-surface .canvas-revision { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:15px 0; border-bottom:1px solid var(--line); }
