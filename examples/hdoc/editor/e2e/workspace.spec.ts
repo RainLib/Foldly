@@ -3116,6 +3116,7 @@ with ZipFile(sys.argv[1]) as old, ZipFile(sys.argv[2]) as new:
     for size in ('sz', 'szCs'):
         assert defaults.find('w:rPrDefault/w:rPr/w:' + size, ns).get(attr + 'val') == '24'
     assert defaults.find('w:rPrDefault/w:rPr/w:rFonts', ns).get(attr + 'ascii') == 'Times New Roman'
+    assert defaults.find('w:pPrDefault/w:pPr/w:spacing', ns).get(attr + 'after') == '0'
     exported_styles.remove(defaults)
     assert ET.tostring(authored_styles) == ET.tostring(exported_styles)
     original, exported = ET.fromstring(old.read(part)), ET.fromstring(new.read(part))

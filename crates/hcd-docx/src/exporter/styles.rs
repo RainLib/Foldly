@@ -119,18 +119,38 @@ fn with_body_defaults(xml: &str, has_theme: bool) -> Result<Option<String>, HcdE
     let defaults = child(root, "docDefaults");
     let run_defaults = defaults.and_then(|node| child(node, "rPrDefault"));
     let properties = run_defaults.and_then(|node| child(node, "rPr"));
-    let mut run_properties = default_paragraph_run_properties(root);
+    let paragraph_defaults = defaults.and_then(|node| child(node, "pPrDefault"));
+    let default_paragraph = paragraph_defaults.and_then(|node| child(node, "pPr"));
+    let styles = default_paragraph_styles(root);
+    let mut run_properties: Vec<_> = styles
+        .iter()
+        .filter_map(|node| child(*node, "rPr"))
+        .collect();
     run_properties.extend(properties);
     let has_size = run_properties.iter().any(|run| child(*run, "sz").is_some());
     let has_font = has_theme
         || run_properties
             .iter()
             .any(|run| child(*run, "rFonts").is_some());
-    if has_font && has_size {
+    let word_namespace = root.tag_name().namespace().unwrap_or(W);
+    let has_after = styles
+        .iter()
+        .filter_map(|node| child(*node, "pPr").and_then(|para| child(para, "spacing")))
+        .any(|spacing| {
+            ["after", "afterLines", "afterAutospacing"]
+                .iter()
+                .any(|name| spacing.attribute((word_namespace, *name)).is_some())
+        });
+    // A bare document otherwise inherits application-specific paragraph
+    // spacing. The workbench's fallback has no space after a paragraph.
+    let add_paragraph_spacing = !has_theme
+        && !has_after
+        && default_paragraph.is_none_or(|node| !node.children().any(|child| child.is_element()));
+    if has_font && has_size && !add_paragraph_spacing {
         return Ok(None);
     }
 
-    let namespace = escape(root.tag_name().namespace().unwrap_or(W));
+    let namespace = escape(word_namespace);
     let mut fragment = String::new();
     if !has_font {
         let font = DOCX_EDITOR_BODY_FONT;
@@ -150,29 +170,62 @@ fn with_body_defaults(xml: &str, has_theme: bool) -> Result<Option<String>, HcdE
             ));
         }
     }
-    let parent_path = if properties.is_some() {
-        "/styles/docDefaults/rPrDefault/rPr"
-    } else {
-        fragment = format!(r#"<w:rPr xmlns:w="{namespace}">{fragment}</w:rPr>"#);
-        if run_defaults.is_some() {
-            "/styles/docDefaults/rPrDefault"
+    let add_run_defaults = !fragment.is_empty();
+    let mut updated = xml.to_owned();
+    if add_run_defaults {
+        let parent_path = if properties.is_some() {
+            "/styles/docDefaults/rPrDefault/rPr"
         } else {
-            fragment = format!(r#"<w:rPrDefault xmlns:w="{namespace}">{fragment}</w:rPrDefault>"#);
-            if defaults.is_some() {
-                "/styles/docDefaults"
+            fragment = format!(r#"<w:rPr xmlns:w="{namespace}">{fragment}</w:rPr>"#);
+            if run_defaults.is_some() {
+                "/styles/docDefaults/rPrDefault"
             } else {
                 fragment =
-                    format!(r#"<w:docDefaults xmlns:w="{namespace}">{fragment}</w:docDefaults>"#);
-                "/styles"
+                    format!(r#"<w:rPrDefault xmlns:w="{namespace}">{fragment}</w:rPrDefault>"#);
+                if defaults.is_some() {
+                    "/styles/docDefaults"
+                } else {
+                    fragment = format!(
+                        r#"<w:docDefaults xmlns:w="{namespace}">{fragment}</w:docDefaults>"#
+                    );
+                    "/styles"
+                }
             }
-        }
-    };
-    apply_xpath_action(xml, parent_path, "prepend", Some(&fragment))
-        .map(Some)
-        .map_err(invalid_styles)
+        };
+        updated = apply_xpath_action(&updated, parent_path, "prepend", Some(&fragment))
+            .map_err(invalid_styles)?;
+    }
+    if add_paragraph_spacing {
+        let spacing = format!(r#"<w:spacing xmlns:w="{namespace}" w:after="0"/>"#);
+        let (parent_path, action, fragment) = if default_paragraph.is_some() {
+            ("/styles/docDefaults/pPrDefault/pPr", "append", spacing)
+        } else if paragraph_defaults.is_some() {
+            (
+                "/styles/docDefaults/pPrDefault",
+                "append",
+                format!(r#"<w:pPr xmlns:w="{namespace}">{spacing}</w:pPr>"#),
+            )
+        } else {
+            let paragraph = format!(
+                r#"<w:pPrDefault xmlns:w="{namespace}"><w:pPr>{spacing}</w:pPr></w:pPrDefault>"#
+            );
+            if defaults.is_some() || add_run_defaults {
+                ("/styles/docDefaults", "append", paragraph)
+            } else {
+                (
+                    "/styles",
+                    "prepend",
+                    format!(r#"<w:docDefaults xmlns:w="{namespace}">{paragraph}</w:docDefaults>"#),
+                )
+            }
+        };
+        updated = apply_xpath_action(&updated, parent_path, action, Some(&fragment))
+            .map_err(invalid_styles)?;
+    }
+    Ok(Some(updated))
 }
 
-fn default_paragraph_run_properties<'a, 'input>(styles: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
+fn default_paragraph_styles<'a, 'input>(styles: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
     let namespace = styles.tag_name().namespace().unwrap_or(W);
     let paragraphs: Vec<_> = styles
         .children()
@@ -190,17 +243,17 @@ fn default_paragraph_run_properties<'a, 'input>(styles: Node<'a, 'input>) -> Vec
         )
     });
     let mut visited = HashSet::new();
-    let mut properties = Vec::new();
+    let mut chain = Vec::new();
     while let Some(style) = current {
         if !visited.insert(style.range().start) {
             break;
         }
-        properties.extend(child(style, "rPr"));
+        chain.push(style);
         current = child(style, "basedOn")
             .and_then(|base| base.attribute((namespace, "val")))
             .and_then(|id| by_id.get(id).copied());
     }
-    properties
+    chain
 }
 
 fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
@@ -242,6 +295,11 @@ mod tests {
             child(properties, "rFonts").unwrap().attribute((W, "ascii")),
             Some("Arial")
         );
+        let spacing = document
+            .descendants()
+            .find(|node| node.has_tag_name((W, "spacing")))
+            .unwrap();
+        assert_eq!(spacing.attribute((W, "after")), Some("0"));
         assert!(with_body_defaults(&updated, false).unwrap().is_none());
     }
 
@@ -253,6 +311,7 @@ mod tests {
                    <w:basedOn w:val="Base"/>
                  </w:style>
                  <w:style w:type="paragraph" w:styleId="Base">
+                   <w:pPr><w:spacing w:after="120"/></w:pPr>
                    <w:rPr><w:sz w:val="22"/></w:rPr>
                  </w:style>
                </w:styles>"#
@@ -270,6 +329,13 @@ mod tests {
             Some(DOCX_EDITOR_BODY_FONT)
         );
         assert!(child(properties, "sz").is_none());
+        assert_eq!(
+            document
+                .descendants()
+                .filter(|node| node.has_tag_name((W, "spacing")))
+                .count(),
+            1
+        );
         assert!(with_body_defaults(&updated, false).unwrap().is_none());
     }
 }
