@@ -5,7 +5,8 @@ export function applyWordGrid(root, layoutPictures = true) {
   if (layoutPictures) restoreWordPictureFlow(root);
   const pixels = value => Number.parseFloat(value) * (value.trim().endsWith('pt') ? 4 / 3 : 1);
   const canvas = doc.createElement('canvas').getContext('2d');
-  const fontOf = style => `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const fontOf = (style, size = style.fontSize) => `${style.fontStyle} ${style.fontWeight} ${size} ${style.fontFamily}`;
+  const roundToTwip = pixels => Math.round(pixels * 15) / 15;
   const gridMetrics = new Map(), naturalLines = new Map();
   const gridFontHeight = style => {
     const font = fontOf(style);
@@ -23,9 +24,15 @@ export function applyWordGrid(root, layoutPictures = true) {
   const runLineHeight = (style, text) => {
     const font = fontOf(style);
     if (!naturalLines.has(font)) {
-      probe.style.font = font;
+      // Measure natural leading at a larger size before converting to twips.
+      // A normal line measured at its painted size is rounded to whole
+      // pixels, and that error accumulates before each floating anchor.
+      const size = Number.parseFloat(style.fontSize);
+      const sampleSize = Math.max(size, 1024);
+      probe.style.font = fontOf(style, `${sampleSize}px`);
       probe.style.lineHeight = 'normal';
-      naturalLines.set(font, probe.getBoundingClientRect().height || gridFontHeight(style));
+      const height = probe.getBoundingClientRect().height * size / sampleSize || gridFontHeight(style);
+      naturalLines.set(font, roundToTwip(height));
     }
     const natural = naturalLines.get(font);
     if (!/[^\x00-\x7F]/.test(text)) return natural;
@@ -38,7 +45,7 @@ export function applyWordGrid(root, layoutPictures = true) {
 
   for (const paragraph of root.querySelectorAll('.hcd-paragraph')) {
     restoreWordLineHeight(paragraph);
-    const style = view.getComputedStyle(paragraph);
+    const style = wordFontStyle(view, paragraph);
     const pitch = pixels(style.getPropertyValue('--hcd-grid-line-pitch'));
     const snap = style.getPropertyValue('--hcd-snap-grid').trim();
     const rule = style.getPropertyValue('--hcd-line-rule').trim();
@@ -52,7 +59,7 @@ export function applyWordGrid(root, layoutPictures = true) {
       for (const run of paragraph.querySelectorAll('span,a')) {
         restoreWordLineHeight(run);
         if (run.closest('.hcd-list-marker')) continue;
-        const runStyle = view.getComputedStyle(run);
+        const runStyle = wordFontStyle(view, run);
         if (runStyle.display !== 'none') natural = Math.max(natural, gridFontHeight(runStyle));
         // A tall run must not inherit the full grid leading on top of the
         // paragraph strut at each paragraph boundary.
@@ -75,12 +82,12 @@ export function applyWordGrid(root, layoutPictures = true) {
       if (!leaf.length || run.closest('.hcd-list-marker')) continue;
       runs.set(run, (runs.get(run) || '') + leaf.data);
     }
-    const leading = runLineHeight(style, runs.get(paragraph) || '') * multiple;
+    const leading = roundToTwip(runLineHeight(style, runs.get(paragraph) || '') * multiple);
     setWordLineHeight(paragraph, `${leading}px`);
     for (const [run, text] of runs) {
       if (run === paragraph) continue;
       restoreWordLineHeight(run);
-      const line = runLineHeight(view.getComputedStyle(run), text) * multiple;
+      const line = roundToTwip(runLineHeight(wordFontStyle(view, run), text) * multiple);
       if (line !== leading) setWordLineHeight(run, `${line}px`);
     }
   }
@@ -95,6 +102,18 @@ export function applyWordGrid(root, layoutPictures = true) {
     }
   }
   if (layoutPictures) applyWordPictures(root);
+}
+
+function wordFontStyle(view, element) {
+  const style = view.getComputedStyle(element);
+  const family = style.fontFamily;
+  if (/^["']?Calibri["']?(?=,|$)/i.test(family) && !family.includes('Helvetica Neue')) {
+    // Match the macOS WPS metrics when Calibri is missing. Keep the source
+    // families first so installed document fonts still take precedence.
+    const fallback = family.replace(/,\s*-apple-system(?=,|$)/, ', "Helvetica Neue", -apple-system');
+    if (fallback !== family) element.style.fontFamily = fallback;
+  }
+  return style;
 }
 
 function wordLineMultiple(paragraph, style, rule) {
