@@ -212,9 +212,14 @@ pub(super) fn live_dirty(
 pub(super) fn document(
     bundle: &Bundle,
     revision: u64,
-    source: &str,
+    archive: &mut StreamingOxmlArchive,
     updates: &BTreeMap<u64, TextUpdate>,
 ) -> Result<String, HcdError> {
+    let body_xml = archive
+        .read_control_part("word/document.xml", 64 * 1024 * 1024)
+        .map_err(package_error)?;
+    let source = std::str::from_utf8(&body_xml)
+        .map_err(|error| HcdError::InvalidBundle(error.to_string()))?;
     let tree = parse(source)?;
     let doc = tree
         .iter()
@@ -278,6 +283,14 @@ pub(super) fn document(
         .zip(&native)
         .map(|(b, e)| (b.block_id.as_str(), (b, *e)))
         .collect();
+    let heading_styles = if current.iter().any(|block| {
+        block.content.kind == EditorBlockKind::Heading
+            && !by_id.contains_key(block.block_id.as_str())
+    }) {
+        read_heading_styles(archive)?
+    } else {
+        Vec::new()
+    };
     fn body_width(section: Option<&Element>) -> u64 {
         let width = section
             .and_then(|s| s.child("pgSz"))
@@ -374,11 +387,18 @@ pub(super) fn document(
                 updates,
                 available_width,
             )?);
-        } else if block.content.kind == EditorBlockKind::Paragraph {
+        } else if matches!(
+            block.content.kind,
+            EditorBlockKind::Paragraph | EditorBlockKind::Heading
+        ) {
             if block.content.inlines.iter().any(|i| i.link.is_some()) {
                 return Err(bad("new hyperlinks require a native relationship rewrite"));
             }
-            content.push_str(&paragraph_from_block(block, previous));
+            if block.content.kind == EditorBlockKind::Heading {
+                content.push_str(&heading_from_block(block, &heading_styles)?);
+            } else {
+                content.push_str(&paragraph_from_block(block, previous));
+            }
         } else {
             return Err(bad(
                 "this new body block has no lossless native representation",
@@ -439,6 +459,78 @@ fn first_property(element: Option<&Element>, name: &str) -> String {
         .map(Element::raw)
         .unwrap_or_default()
 }
+fn read_heading_styles(archive: &mut StreamingOxmlArchive) -> Result<Vec<Xml>, HcdError> {
+    if !archive.contains("word/styles.xml") {
+        return Ok(Vec::new());
+    }
+    let bytes = archive
+        .read_control_part("word/styles.xml", 64 * 1024 * 1024)
+        .map_err(package_error)?;
+    let source =
+        std::str::from_utf8(&bytes).map_err(|error| HcdError::InvalidBundle(error.to_string()))?;
+    parse(source)
+}
+fn heading_from_block(block: &EditorBlockView, styles: &[Xml]) -> Result<String, HcdError> {
+    let level = block
+        .content
+        .level
+        .filter(|level| (1..=6).contains(level))
+        .ok_or_else(|| bad("new Word heading has an invalid outline level"))?;
+    let standard_id = format!("Heading{level}");
+    let paragraphs = styles
+        .iter()
+        .find_map(|node| match node {
+            Xml::Element(element) if element.name == "styles" => Some(element),
+            _ => None,
+        })
+        .into_iter()
+        .flat_map(Element::elements)
+        .filter(|element| element.name == "style" && element.attr("type") == Some("paragraph"))
+        .collect::<Vec<_>>();
+    let style_id = paragraphs
+        .iter()
+        .filter_map(|style| style.attr("styleId"))
+        .find(|id| id.eq_ignore_ascii_case(&standard_id))
+        .or_else(|| {
+            paragraphs.into_iter().find_map(|style| {
+                let id = style.attr("styleId")?;
+                let style_level = crate::office_features::heading_style_level(id).or_else(|| {
+                    style
+                        .child("name")
+                        .and_then(|name| name.attr("val"))
+                        .and_then(crate::office_features::heading_style_level)
+                });
+                (style_level == Some(level)).then_some(id)
+            })
+        });
+    let style = style_id
+        .map(|id| format!(r#"<w:pStyle w:val="{}"/>"#, escaped(id)))
+        .unwrap_or_default();
+    let run_properties = block
+        .content
+        .font
+        .as_ref()
+        .map_or_else(String::new, |font| {
+            let attributes = [
+                ("ascii", font.latin.as_deref()),
+                ("hAnsi", font.latin.as_deref()),
+                ("eastAsia", font.east_asia.as_deref()),
+                ("cs", font.bidi.as_deref()),
+            ]
+            .into_iter()
+            .filter_map(|(slot, face)| face.map(|face| format!(r#" w:{slot}="{}""#, escaped(face))))
+            .collect::<String>();
+            format!("<w:rPr><w:rFonts{attributes}/></w:rPr>")
+        });
+    let outline_level = level - 1;
+    // When the source has no heading style, keep its default typeface and give
+    // the new heading a native outline level and bold emphasis.
+    let text = paragraph_runs(block, &run_properties, style_id.is_none());
+    Ok(format!(
+        r#"<w:p><w:pPr>{style}<w:keepNext/><w:outlineLvl w:val="{outline_level}"/></w:pPr>{text}</w:p>"#
+    ))
+}
+
 fn paragraph_from_block(block: &EditorBlockView, template: Option<&Element>) -> String {
     let ppr = template
         .and_then(|e| e.descendant("pPr"))
@@ -453,16 +545,22 @@ fn paragraph_from_block(block: &EditorBlockView, template: Option<&Element>) -> 
         })
         .unwrap_or_default();
     let rpr = first_property(template, "rPr");
-    let text = block
+    let text = paragraph_runs(block, &rpr, false);
+    format!("<w:p>{ppr}{text}</w:p>")
+}
+
+fn paragraph_runs(block: &EditorBlockView, rpr: &str, default_bold: bool) -> String {
+    block
         .content
         .inlines
         .iter()
         .map(|i| {
-            let mut props = rpr.clone();
-            if i.bold || i.italic {
+            let mut props = rpr.to_owned();
+            let bold = i.bold || default_bold;
+            if bold || i.italic {
                 let marks = format!(
                     "{}{}",
-                    if i.bold { "<w:b/>" } else { "" },
+                    if bold { "<w:b/>" } else { "" },
                     if i.italic { "<w:i/>" } else { "" }
                 );
                 props = if props.is_empty() {
@@ -476,8 +574,7 @@ fn paragraph_from_block(block: &EditorBlockView, template: Option<&Element>) -> 
                 escaped(&i.text)
             )
         })
-        .collect::<String>();
-    format!("<w:p>{ppr}{text}</w:p>")
+        .collect()
 }
 fn rows(table: &Element) -> Vec<&Element> {
     table
@@ -902,6 +999,80 @@ mod tests {
         apply_structure_patch, editor_projection, project_editor, BlockPrecondition,
         StructureOperation, StructurePatchBatch, TableEditAction, HCD_PATCH_SCHEMA_VERSION_4,
     };
+
+    #[test]
+    fn inserted_heading_exports_without_rebuilding_the_source_package() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/hdoc/editor/e2e/fixtures/word-table-edit.docx");
+        let root = temp.path().join("heading.hcd");
+        crate::import_docx(
+            &source,
+            &root,
+            &crate::ImportOptions::new("native-heading"),
+            |_| Ok(()),
+        )
+        .unwrap();
+        let bundle = Bundle::open(&root).unwrap();
+        project_editor(&bundle, 0).unwrap();
+        let revision = editor_projection(&bundle, None).unwrap().revision;
+        let patch: StructurePatchBatch = serde_json::from_value(serde_json::json!({
+            "schemaVersion": HCD_PATCH_SCHEMA_VERSION_4,
+            "documentId": "native-heading",
+            "patchId": "insert-heading",
+            "baseRevision": revision,
+            "operations": [{
+                "op": "block.insert",
+                "afterBlockId": null,
+                "block": {
+                    "kind": "heading",
+                    "level": 2,
+                    "font": { "latin": "Georgia", "eastAsia": "宋体" },
+                    "inlines": [{ "text": "Native Heading 标题", "bold": true, "italic": true }]
+                }
+            }]
+        }))
+        .unwrap();
+        apply_structure_patch(&bundle, &patch, revision).unwrap();
+
+        let output = temp.path().join("native.docx");
+        validate_source_export(&bundle, &source, Some(revision + 1)).unwrap();
+        let report = export_docx(&root, &source, &output, &ExportOptions::default()).unwrap();
+        assert_eq!(report.level, FidelityLevel::High);
+        let mut original = StreamingOxmlArchive::open(&source).unwrap();
+        let mut exported = StreamingOxmlArchive::open(&output).unwrap();
+        let names = original
+            .entries()
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(names.len(), exported.entries().len());
+        let read_part = |archive: &mut StreamingOxmlArchive, name| {
+            archive.read_control_part(name, 64 * 1024 * 1024).unwrap()
+        };
+        for name in names.iter().filter(|name| *name != "word/document.xml") {
+            assert_eq!(
+                read_part(&mut original, name),
+                read_part(&mut exported, name),
+                "source part {name} changed"
+            );
+        }
+        let original_body =
+            String::from_utf8(read_part(&mut original, "word/document.xml")).unwrap();
+        let exported_body =
+            String::from_utf8(read_part(&mut exported, "word/document.xml")).unwrap();
+        let start = exported_body.find("<w:body>").unwrap() + "<w:body>".len();
+        let end = start + exported_body[start..].find("</w:p>").unwrap() + "</w:p>".len();
+        let heading = &exported_body[start..end];
+        assert!(heading.contains(r#"<w:outlineLvl w:val="1"/>"#));
+        assert!(heading.contains(r#"w:ascii="Georgia""#));
+        assert!(heading.contains(r#"w:eastAsia="宋体""#));
+        assert_eq!(heading.matches("<w:b/>").count(), 1);
+        assert!(heading.contains("<w:i/>"));
+        assert!(heading.contains("Native Heading 标题"));
+        assert_eq!(exported_body.replacen(heading, "", 1), original_body);
+    }
+
     fn edit(bundle: &Bundle, action: TableEditAction, index: usize) {
         let state = editor_projection(bundle, None).unwrap();
         let table = state

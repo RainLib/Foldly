@@ -43,8 +43,8 @@ pub fn validate_source_export(
     let picture_layouts = pictures::layouts(bundle, &manifest)?;
     if structural {
         structure::live_dirty(bundle, &manifest, &nodes)?;
-        let xml = pictures::read_body(source)?;
-        let reconciled = structure::document(bundle, revision, &xml, &BTreeMap::new())?;
+        let mut archive = StreamingOxmlArchive::open(source).map_err(package_error)?;
+        let reconciled = structure::document(bundle, revision, &mut archive, &BTreeMap::new())?;
         if !picture_layouts.is_empty() {
             pictures::rewrite(&reconciled, &picture_layouts)?;
         }
@@ -175,14 +175,9 @@ fn prepare_native_parts(
             let replacement_path = temp.join(safe_temp_name(part));
             let output = std::fs::File::create(&replacement_path)?;
             if structural && part == "word/document.xml" {
-                let xml = archive
-                    .read_control_part(part, 64 * 1024 * 1024)
-                    .map_err(package_error)?;
-                let xml = std::str::from_utf8(&xml)
-                    .map_err(|e| HcdError::InvalidBundle(e.to_string()))?;
                 std::fs::write(
                     &replacement_path,
-                    structure::document(bundle, revision, xml, replacements)?,
+                    structure::document(bundle, revision, &mut archive, replacements)?,
                 )?;
             } else {
                 archive
@@ -197,14 +192,10 @@ fn prepare_native_parts(
     }
     if structural && !replacement_paths.contains_key("word/document.xml") {
         let mut archive = StreamingOxmlArchive::open(source).map_err(package_error)?;
-        let xml = archive
-            .read_control_part("word/document.xml", 64 * 1024 * 1024)
-            .map_err(package_error)?;
-        let xml = std::str::from_utf8(&xml).map_err(|e| HcdError::InvalidBundle(e.to_string()))?;
         let path = temp.join("document.xml");
         std::fs::write(
             &path,
-            structure::document(bundle, revision, xml, &BTreeMap::new())?,
+            structure::document(bundle, revision, &mut archive, &BTreeMap::new())?,
         )?;
         replacement_paths.insert("word/document.xml".into(), path);
     }

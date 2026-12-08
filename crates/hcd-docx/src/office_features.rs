@@ -104,6 +104,13 @@ fn layout(section: Node<'_, '_>) -> WordPageLayout {
         gutter_twips: number(m, "gutter", 0),
     }
 }
+pub(crate) fn heading_style_level(value: &str) -> Option<u8> {
+    let name = value.to_lowercase().replace(' ', "");
+    name.strip_prefix("heading")
+        .or_else(|| name.strip_prefix("标题"))
+        .and_then(|v| v.parse::<u8>().ok())
+        .filter(|v| (1..=9).contains(v))
+}
 fn native_heading_level(paragraph: Node<'_, '_>, styles: Option<&Document<'_>>) -> Option<u8> {
     let properties = child(paragraph, "pPr");
     if let Some(value) = properties
@@ -132,18 +139,11 @@ fn native_heading_level(paragraph: Node<'_, '_>, styles: Option<&Document<'_>>) 
         {
             return (level < 9).then_some(level + 1);
         }
-        let level = |value: &str| {
-            let name = value.to_lowercase().replace(' ', "");
-            name.strip_prefix("heading")
-                .or_else(|| name.strip_prefix("标题"))
-                .and_then(|v| v.parse::<u8>().ok())
-                .filter(|v| (1..=9).contains(v))
-        };
-        if let Some(value) = level(&id).or_else(|| {
+        if let Some(value) = heading_style_level(&id).or_else(|| {
             style
                 .and_then(|s| child(s, "name"))
                 .and_then(|n| attr(n, "val"))
-                .and_then(level)
+                .and_then(heading_style_level)
         }) {
             return Some(value);
         }
