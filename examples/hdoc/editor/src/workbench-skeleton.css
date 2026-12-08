@@ -1,0 +1,119 @@
+.workbench-skeleton {
+  --loading-surface: var(--surface, var(--desk-surface, #fff));
+  --loading-stage: var(--canvas, var(--desk-canvas, #f2f5f5));
+  --loading-edge: var(--line, var(--desk-line, #dfe6e5));
+  --loading-ink: var(--ink, var(--desk-ink, #172322));
+  --loading-fill: color-mix(in srgb, var(--loading-ink) 8%, var(--loading-surface));
+  --loading-light: color-mix(in srgb, var(--accent, var(--desk-accent, #478b7e)) 23%, transparent);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  width: 100%;
+  min-height: 0;
+  pointer-events: none;
+}
+.workbench-skeleton[data-loading-theme="dark"] {
+  --loading-surface: var(--surface, var(--desk-surface, #252d33));
+  --loading-stage: var(--canvas, var(--desk-canvas, #181d22));
+  --loading-edge: var(--line, var(--desk-line, #36434b));
+  --loading-ink: var(--ink, var(--desk-ink, #edf2f4));
+}
+.workbench-skeleton-ribbon {
+  margin-bottom: 10px;
+  border-radius: 18px;
+  background: var(--loading-surface);
+  overflow: hidden;
+}
+.workbench-skeleton-ribbon > span {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-height: 45px;
+  padding: 0 16px;
+}
+.workbench-skeleton-ribbon > span + span { border-top: 1px solid var(--loading-edge) }
+.workbench-skeleton-ribbon i, .workbench-skeleton-lines i, .workbench-skeleton-lines b {
+  display: block;
+  border-radius: 5px;
+  background: var(--loading-fill);
+}
+.workbench-skeleton-ribbon i { width: 30px; height: 8px }
+.workbench-skeleton-ribbon > span + span i { width: 24px; height: 19px }
+.workbench-skeleton-ribbon i:nth-child(2) { width: 62px }
+.workbench-skeleton-ribbon > span + span i:first-child { width: 80px }
+.workbench-skeleton-stage {
+  display: grid;
+  place-items: start center;
+  background: var(--loading-stage);
+  border-radius: 16px;
+  padding: clamp(14px, 3.4vw, 42px);
+  overflow: hidden;
+}
+.workbench-skeleton[data-chrome] { height: 100% }
+.workbench-skeleton[data-chrome] .workbench-skeleton-stage { flex: 1 }
+.workbench-skeleton-paper {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  width: min(100%, 816px);
+  min-height: min(68vh, 640px);
+  box-sizing: border-box;
+  border: 1px solid var(--loading-edge);
+  border-radius: 6px;
+  background: var(--loading-surface);
+  box-shadow: 0 12px 28px #18292512;
+}
+.workbench-skeleton[data-kind="slides"] .workbench-skeleton-paper {
+  width: min(100%, 960px);
+  min-height: 0;
+  aspect-ratio: 16 / 9;
+}
+.workbench-skeleton[data-sized] .workbench-skeleton-stage { padding: 0; border-radius: 0 }
+.workbench-skeleton[data-sized] .workbench-skeleton-paper {
+  width: 100%; height: var(--loading-page-height); min-height: 0;
+  aspect-ratio: auto; border-radius: 0; box-shadow: none;
+}
+.workbench-skeleton-lines {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 13px;
+  margin: 13% 12%;
+  padding-bottom: 5%;
+}
+.workbench-skeleton-lines i { width: 90%; height: 10px }
+.workbench-skeleton-lines i:first-child { width: 40%; height: 21px; margin-bottom: 12px }
+.workbench-skeleton-lines i:nth-child(3) { width: 86% }
+.workbench-skeleton-lines i:nth-child(5) { margin-top: 15px }
+.workbench-skeleton-lines i:last-of-type { width: 62% }
+.workbench-skeleton[data-kind="slides"] .workbench-skeleton-lines { margin: 12% 9%; width: 43% }
+.workbench-skeleton[data-kind="slides"] .workbench-skeleton-lines i:first-child { width: 63% }
+.workbench-skeleton[data-kind="slides"] .workbench-skeleton-lines i:nth-child(n+5) { display: none }
+.workbench-skeleton-lines b {
+  position: absolute; left: 110%; top: 0; width: 78%; aspect-ratio: 4 / 3; border-radius: 10px;
+}
+.workbench-skeleton[data-kind="sheet"] .workbench-skeleton-paper,
+.workbench-skeleton[data-kind="canvas"] .workbench-skeleton-paper { width: 100% }
+.workbench-skeleton-area { position: absolute; inset: 17px }
+.workbench-skeleton[data-kind="sheet"] .workbench-skeleton-area {
+  background-image: linear-gradient(var(--loading-edge) 1px, transparent 1px),
+    linear-gradient(90deg, var(--loading-edge) 1px, transparent 1px);
+  background-size: 84px 28px;
+  border-top: 27px solid var(--loading-fill);
+  border-left: 34px solid var(--loading-fill);
+}
+.workbench-skeleton[data-kind="canvas"] .workbench-skeleton-area {
+  background-image: radial-gradient(var(--loading-edge) 1px, transparent 1px);
+  background-size: 17px 17px;
+}
+.workbench-skeleton[data-kind="image"] .workbench-skeleton-area {
+  inset: 15% 13%; background: var(--loading-fill); border-radius: 9px;
+}
+.workbench-skeleton-paper::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(108deg, transparent 25%, var(--loading-light) 49%, transparent 73%);
+  animation: workbench-paper-sweep 1.95s cubic-bezier(.32,.04,.68,.96) infinite;
+  pointer-events: none;
+}
+@keyframes workbench-paper-sweep { from { transform: translateX(-100%) } to { transform: translateX(100%) } }
+@media (prefers-reduced-motion: reduce) { .workbench-skeleton-paper::after { animation: none; opacity: 0 } }

@@ -7,6 +7,7 @@ import { useI18n } from './i18n.tsx'
 import { FixedPreviewFrame } from './FixedPreviewFrame.tsx'
 import { prepareWordPreview } from './prepareWordPreview.ts'
 import { applyWordInlineRuns } from './wordInlineRuns.ts'
+import { WorkbenchSkeleton } from './WorkbenchSkeleton.tsx'
 
 const sameMarks = (a: Inline, b: Inline) =>
   !!a.bold === !!b.bold && !!a.italic === !!b.italic && (a.link || null) === (b.link || null)
@@ -96,7 +97,7 @@ export function WordPagePreview({ session, revision, editor }: { session: Sessio
   const urls = useRef<string[]>([])
   const resourcesAlive = useRef(true)
   useEffect(() => { resourcesAlive.current = true; return () => { resourcesAlive.current = false; urls.current.forEach(url => URL.revokeObjectURL(url)); assets.current.clear() } }, [])
-  const [error, setError] = useState(''), [retry, setRetry] = useState(0), [pages, setPages] = useState(0)
+  const [error, setError] = useState(''), [retry, setRetry] = useState(0), [pageReady, setPageReady] = useState(false)
   const measureFrame = () => {
     const element = frame.current, body = element?.contentDocument?.body
     if (!element || !body) return
@@ -107,7 +108,7 @@ export function WordPagePreview({ session, revision, editor }: { session: Sessio
     // Use page extents, not scrollHeight (which is at least the old iframe
     // viewport height and could grow on every ResizeObserver notification).
     element.style.height = `${Math.ceil(Math.max(0, ...bounds.map(rect => rect.bottom)) + (body.ownerDocument.defaultView?.scrollY || 0) + 48)}px`
-    setPages(Number(body.dataset.hcdPageCount))
+    setPageReady(true)
   }
   const measureRef = useRef(measureFrame)
   measureRef.current = measureFrame
@@ -185,9 +186,9 @@ export function WordPagePreview({ session, revision, editor }: { session: Sessio
     element.addEventListener('load', load); load()
     return () => { element.removeEventListener('load', load); resize?.disconnect(); mutations?.disconnect() }
   }, [])
-  return <section className="word-page-preview" aria-label={localizeSource(locale, 'Word 分页预览')}>
-    <div className="word-preview-status" role="status"><LocalText source="分页预览" />{pages > 0 ? ` · ${pages}` : '…'}</div>
+  return <section className="word-page-preview" data-preview-loading={!pageReady || undefined} aria-label={localizeSource(locale, 'Word 分页预览')}>
     {error && <div className="word-preview-error" role="alert">{error}<button onClick={() => setRetry(value => value + 1)}><LocalText source="重试" /></button></div>}
+    {!pageReady && !error && <WorkbenchSkeleton format="docx" locale={locale} />}
     <FixedPreviewFrame frame={frame} title={localizeSource(locale, 'Word 分页内容')} sandbox="allow-same-origin" source={source} height={0} onReady={measureFrame} />
   </section>
 }

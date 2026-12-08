@@ -38,6 +38,7 @@ export declare function EmbeddedWorkspace(props: EmbeddedWorkspaceProps): ReactE
 export type EmbeddedHcdEditorProps = {
   documentId: string
   title?: string
+  formatHint?: string
   token: string
   committedRevision?: number
   /** Same-origin API prefix, for example /v1/documents. */
@@ -68,6 +69,9 @@ export type EmbeddedHcdEditorProps = {
 }
 
 export declare function EmbeddedHcdEditor(props: EmbeddedHcdEditorProps): ReactElement
+export declare function WorkbenchSkeleton(props: {
+  format?: string; chrome?: boolean; pageHeight?: number; theme?: 'light' | 'dark'; locale?: string
+}): ReactElement
 export declare function AgentCompanionMark(props: {size:number; state?:'idle'|'listening'|'active'|'complete'|'still'; label?:string}): ReactElement
 
 export declare function AgentPointer(props: { phase: 'idle' | 'writing' | 'done'; className?: string; color?: string; label?: string }): ReactElement

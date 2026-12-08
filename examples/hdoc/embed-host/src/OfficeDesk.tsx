@@ -511,7 +511,7 @@ function DeskWorkspace({ account }: { account: Account }) {
     }
   }
   return (
-    <div ref={desk} className="office-desk" data-theme={theme}>
+    <div ref={desk} className="office-desk" data-theme={theme} data-catalog-loading={!ready} inert={!ready}>
       <header className="desk-chrome">
         <DeskBrand />
         <div className="desk-tabs" role="tablist" aria-label="打开的文件">
@@ -763,9 +763,7 @@ function DeskWorkspace({ account }: { account: Account }) {
                 setCreating={setCreating}
                 error={error}
               />
-            ) : (
-              <p className="desk-loading">正在读取工作空间…</p>
-            )}
+            ) : null}
           </div>
           <EmbeddedWorkspace mentionable={desktop ? undefined : mentionable} searchLocation={searchLocation} activeDocumentId={byId.get(layout.active)?.resourceDocumentId || null} files={resourceFiles}
             activate={docId => { const file = fileFor(docId); if (file) open(file.id) }} selection={resourceSelection} access={resourceAccess}

@@ -41,6 +41,7 @@ import { loadWordPresentation, wordPresentation } from './wordPresentation.ts'
 import { WordRunningMargin } from './WordRunningMargin.tsx'
 import { createSemanticResources } from './semanticResources.ts'
 import { WordPagePreview } from './WordPagePreview.tsx'
+import { WorkbenchSkeleton } from './WorkbenchSkeleton.tsx'
 import { WordPictureLayoutDialog } from './WordPictureLayoutDialog.tsx'
 import { wordPicturePreview } from './wordPicturePreview.ts'
 import type { WordPictureLayout, WordPictureTarget } from './wordPictureLayout.ts'
@@ -369,11 +370,12 @@ export function Workspace(props: WorkspaceProps) {
 }
 
 function EpochWorkspace({ session, onClose, onEpochChange, onOpenDocument, embedded = false }: WorkspaceProps) {
-  if (session.format === 'excalidraw') return <Suspense fallback={<div className="embedded-loading">正在加载自由画布…</div>}><CanvasWorkspace session={session} onClose={onClose} /></Suspense>
+  const loading = <WorkbenchSkeleton format={session.format} chrome locale={session.locale} />
+  if (session.format === 'excalidraw') return <Suspense fallback={loading}><CanvasWorkspace session={session} onClose={onClose} /></Suspense>
   const semantic = ['docx', 'html', 'md', 'txt'].includes(session.format)
-  if (['png', 'jpg', 'jpeg', 'webp'].includes(session.format)) return <Suspense fallback={<div className="embedded-loading">正在加载图片工作台…</div>}><ImageWorkspace session={session} onClose={onClose} onOpenDocument={onOpenDocument} /></Suspense>
+  if (['png', 'jpg', 'jpeg', 'webp'].includes(session.format)) return <Suspense fallback={loading}><ImageWorkspace session={session} onClose={onClose} onOpenDocument={onOpenDocument} /></Suspense>
   const content = semantic ? <SemanticEditor session={session} onClose={onClose} onEpochChange={onEpochChange} embedded={embedded} />
-    : ['xlsx','csv','tsv'].includes(session.format) ? <Suspense fallback={<div className="embedded-loading"><LocalText source={"正在加载工作簿…"} /></div>}><UniverViewer session={session} onClose={onClose} embedded={embedded} /></Suspense>
+    : ['xlsx','csv','tsv'].includes(session.format) ? <Suspense fallback={loading}><UniverViewer session={session} onClose={onClose} embedded={embedded} /></Suspense>
       : <FixedViewer session={session} onClose={onClose} embedded={embedded} />
   return content
 }
@@ -483,6 +485,7 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
   const canChangeWordView = hasWordViews && editorReady && revision !== null && !tableBusy
   const wordPreview = session.format === 'docx' && editorReady && revision !== null && !historyActive
     && (session.scope === 'read' || wordPages)
+  const loadingBody = (!editorReady || revision === null) && !error
   const readOnly = editingBlocked || wordPreview
   const editor = useEditor({
     extensions: [...schemaExtensions.map(extension => extension.name === 'hcdOpaque' ? opaquePreviewExtension(session, locale, resources, pendingCell, session.format === 'docx' ? setWordPicture : undefined, session.format === 'docx' ? (target, layout) => wordPictureMove.current(target, layout) : undefined) : extension), wordOfficeExtension, Selection.configure({ className: 'hcd-inactive-selection' }), wordPresentation, wordPicturePreview, boundedCollaboration({ can: direction => historyBridge.current.can(direction), travel: direction => historyBridge.current.travel(direction), edited: () => historyBridge.current.edited() }).configure({ document: ydoc }),
@@ -1394,7 +1397,9 @@ function SemanticEditor({ session, onClose, onEpochChange, embedded }: { session
       {activeTab !== 'revisions' && session.scope === 'write' && !historyActive && <button className="primary save-trigger" onClick={() => void save()} disabled={readOnly}><LocalText source={"保存点"} /></button>}
     </DocumentRibbon>}
       <CanvasViewport hidden={historyActive} scrollStateKey={documentViewReady ? tabStateKey(session, hasWordViews && wordPreview ? 'word-pages-scroll' : 'document-scroll') : null}>
-      <div className="word-document-layout" data-review-open={marginReview}><div className="word-document-page"><main hidden={wordPreview} className={`document ${session.format === 'txt' && !wrapText ? 'text-no-wrap' : ''}`} onClickCapture={event => {
+      <div className="word-document-layout" data-review-open={marginReview}><div className="word-document-page">
+      {loadingBody && <WorkbenchSkeleton format={session.format} locale={locale} />}
+      <main hidden={wordPreview || loadingBody} className={`document ${session.format === 'txt' && !wrapText ? 'text-no-wrap' : ''}`} onClickCapture={event => {
         const link = (event.target instanceof HTMLElement ? event.target.closest('a') : null)?.getAttribute('href')
         if (!link || !decodeTransferLink(link) || !transfers) return
         event.preventDefault(); event.stopPropagation()

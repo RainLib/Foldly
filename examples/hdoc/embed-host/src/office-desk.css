@@ -305,10 +305,6 @@ body:has(.office-desk) {
 .desk-editor .hcd-embedded .workspace {
   min-height: 0;
 }
-.desk-loading {
-  padding: 38px;
-  color: var(--desk-muted);
-}
 .desk-home {
   height: 100%;
   display: grid;

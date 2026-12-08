@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { EmbeddedHcdEditor, useAppearance, type HcdEmbedSelection } from '@officecli/hcd-reference-editor/react'
+import { EmbeddedHcdEditor, WorkbenchSkeleton, useAppearance, type HcdEmbedSelection } from '@officecli/hcd-reference-editor/react'
 import { useFileBinding } from './useFileBinding'
 import type { Account, FileEntry } from './hostApi'
 import type { Grant } from './agent'
@@ -97,6 +97,7 @@ export const DeskPane = forwardRef<
         <EmbeddedHcdEditor
           documentId={launch.documentId}
           title={file.name}
+          formatHint={file.format}
           token={launch.token}
           committedRevision={committedRevision}
           apiUrl="/v1/documents"
@@ -117,11 +118,7 @@ export const DeskPane = forwardRef<
           } : undefined}
           onError={onError}
         />
-      ) : (
-        <div className="desk-loading" role="status">
-          正在打开{file.name}…
-        </div>
-      )}
+      ) : !error && <WorkbenchSkeleton format={file.format} chrome theme={theme} />}
     </section>
   )
 })

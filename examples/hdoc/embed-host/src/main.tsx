@@ -58,12 +58,7 @@ function AccountGate({
     }
   }, [])
   if (account) return <>{children(account)}</>
-  if (pending)
-    return (
-      <main className="embed-wait" role="status">
-        正在打开业务工作台…
-      </main>
-    )
+  if (pending) return null
   return (
     <main className="example-login">
       <strong>折页 · 项目工作台</strong>

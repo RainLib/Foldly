@@ -35,6 +35,7 @@ import { permits } from './HostIntegration.tsx'
 import { hasThemeRegion, loadTheme, themeFontOptions, themeFontPatch, type ThemeFontOption } from './themeCss.ts'
 import { FixedTextBoxEditor } from './FixedTextBoxEditor.tsx'
 import { FixedPreviewFrame } from './FixedPreviewFrame.tsx'
+import { WorkbenchSkeleton } from './WorkbenchSkeleton.tsx'
 import { EditorHeader, EditorStatusbar, ContentToolbar, CollapseOutlineIcon, CollapseSidebarIcon, HostedCollaboratorPresence } from './EditorChrome.tsx'
 import { DocumentSearch, type SearchHit, type SearchResult } from './DocumentSearch.tsx'
 import { useEmbeddedSearchLocation } from './EmbeddedWorkspace'
@@ -231,8 +232,9 @@ export function FixedViewer({ session, onClose, embedded }: { session: Session; 
   const [pdfPageInput, setPdfPageInput] = useState('1')
   const [style, setStyle] = useState('')
   const [loadedPages, setLoadedPages] = useState(0)
-  const [slideHeight, setSlideHeight] = useState(720)
+  const [slideHeight, setSlideHeight] = useState<number | null>(null)
   const [stageWidth, setStageWidth] = useState(0)
+  const slidePlaceholderHeight = slideHeight ?? (stageWidth ? Math.round(stageWidth * 9 / 16) : 420)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const { focused, setFocused, rightPanel, setRightPanel, activeTab, setActiveTab, selectedRevision: viewRevision, setSelectedRevision: setViewRevision } = useDocumentViewState()
@@ -1658,10 +1660,13 @@ export function FixedViewer({ session, onClose, embedded }: { session: Session; 
       {snapshotLoading && <div className="revision-empty" role="status"><LocalText source="正在加载历史版本…" /></div>}
       <InputDraftRecovery protection={inputProtection} disabled={readOnly || historical || saving || historyBusy || !!selected || !!newBox} onRestore={restoreInput} onError={setError} />
       {historical && snapshotError && <div className="revision-empty" role="alert"><p>{snapshotError}</p><button onClick={() => { setSnapshotError(''); setSnapshotReload(value => value + 1) }}><LocalText source="重试" /></button></div>}
-      <CanvasViewport hidden={!visibleManifest || !!snapshotError}>{!historical && session.format === 'pptx' && <AgentProductionCanvas />}<main ref={pagesRef} className={`fixed-pages ${session.format === 'pptx' ? 'pptx-pages' : ''}`}>{visibleManifest && orderedChunks.map(({chunk, id, rotation}) => !chunk ? <BlankPdfPage key={id} id={id} rotation={rotation} /> : <LazyChunk rotation={rotation} key={`${viewRevision ?? 'head'}:${chunk.chunkId}`} session={session} descriptor={chunk} preload={thumbnailPages.has(chunk.chunkId)} onNodesReady={restorePropertySelection} onObjectsReady={refreshSlideObjects}
+      <CanvasViewport hidden={!!snapshotError}>{!historical && session.format === 'pptx' && <AgentProductionCanvas />}<main ref={pagesRef} className={`fixed-pages ${session.format === 'pptx' ? 'pptx-pages' : ''}`}>
+      {(!visibleManifest || visibleManifest.chunkCount > 0 && !orderedChunks.length) && !error && <WorkbenchSkeleton format={session.format} locale={locale}
+        pageHeight={session.format === 'pptx' ? slidePlaceholderHeight : undefined} />}
+      {visibleManifest && orderedChunks.map(({chunk, id, rotation}) => !chunk ? <BlankPdfPage key={id} id={id} rotation={rotation} /> : <LazyChunk rotation={rotation} key={`${viewRevision ?? 'head'}:${chunk.chunkId}`} session={session} descriptor={chunk} preload={thumbnailPages.has(chunk.chunkId)} onNodesReady={restorePropertySelection} onObjectsReady={refreshSlideObjects}
       onObjectPick={(object, additive) => void pickObject(chunk.chunkId, object, additive)} onObjectMove={moves => moveSlideObjects(chunk.chunkId, moves)}
       objectsPicked={objectsPicked?.chunkId === chunk.chunkId ? objectsPicked.objects.map(object => object.nodeId) : undefined}
-      objectMode={objectMode} organizing={organizing} onPreview={recordPreview} revision={viewRevision} stylesheet={`${visibleStyle}\n${themeCss}`} readOnly={readOnly || historical || rotation !== 0} selected={selected?.page === chunk.sequence ? selected.node : null} highlightNodeId={searchTarget?.chunkSequence === chunk.sequence ? searchTarget.nodeId : null} draft={draft} newBox={newBox} newDraft={newDraft} placingText={placingText} saving={saving} placeholderHeight={session.format === 'pptx' ? slideHeight : 900} availableWidth={stageWidth} onMeasureHeight={setSlideHeight} onSelect={node => void select({ node, page: chunk.sequence })} onDraft={changeText} onEditorReady={setActiveEditor} onSave={(node, value) => void saveText(node, value)} onGeometry={saveGeometry} onPptxDelete={node => void deletePptxText(node)} onPdfGeometry={savePdfGeometry} onPdfDelete={node => void deletePdfText(node)} onCancel={cancelInput} onPlace={placeText} onNewDraft={changeNewText} onSaveNew={(box, value) => void saveNewBox(box, value)} onCancelNew={cancelInput} />)}<div ref={tail} className="load-tail" /></main></CanvasViewport>
+      objectMode={objectMode} organizing={organizing} onPreview={recordPreview} revision={viewRevision} stylesheet={`${visibleStyle}\n${themeCss}`} readOnly={readOnly || historical || rotation !== 0} selected={selected?.page === chunk.sequence ? selected.node : null} highlightNodeId={searchTarget?.chunkSequence === chunk.sequence ? searchTarget.nodeId : null} draft={draft} newBox={newBox} newDraft={newDraft} placingText={placingText} saving={saving} placeholderHeight={session.format === 'pptx' ? slidePlaceholderHeight : 900} availableWidth={stageWidth} onMeasureHeight={setSlideHeight} onSelect={node => void select({ node, page: chunk.sequence })} onDraft={changeText} onEditorReady={setActiveEditor} onSave={(node, value) => void saveText(node, value)} onGeometry={saveGeometry} onPptxDelete={node => void deletePptxText(node)} onPdfGeometry={savePdfGeometry} onPdfDelete={node => void deletePdfText(node)} onCancel={cancelInput} onPlace={placeText} onNewDraft={changeNewText} onSaveNew={(box, value) => void saveNewBox(box, value)} onCancelNew={cancelInput} />)}<div ref={tail} className="load-tail" /></main></CanvasViewport>
       {session.format === 'pptx' && notesOpen && <div role="complementary" className="pptx-notes-panel" aria-label={localizeSource(locale, '演讲者备注')}>
         <header><strong><LocalText source="演讲者备注" /> · {slideIndex + 1}</strong>
           <button type="button" aria-label={localizeSource(locale, '关闭备注')} disabled={saving || historyBusy}
@@ -1741,6 +1746,7 @@ function LazyChunk({ notePanel = false, onNodesReady, onObjectsReady, onObjectPi
   const { locale } = useI18n()
   const [active, setActive] = useState(false)
   const [srcDoc, setSrcDoc] = useState('')
+  const [frameReady, setFrameReady] = useState(false)
   const [chunkError, setChunkError] = useState('')
   const installedContent = useRef('')
   const [frameHeight, setFrameHeight] = useState(940)
@@ -2142,8 +2148,10 @@ function LazyChunk({ notePanel = false, onNodesReady, onObjectsReady, onObjectPi
   return <div ref={marker} id={`hcd-page-${descriptor.sequence}`} className="fixed-page" style={{ minHeight: srcDoc ? scaledHeight : placeholderHeight, width: srcDoc ? scaledWidth : undefined }}>
     {chunkError && <p role="alert">{chunkError}</p>}
     <div className="fixed-canvas-slot" style={{ height: srcDoc ? scaledHeight : placeholderHeight }}>
-    <div className="fixed-canvas-layer" style={{ width: srcDoc ? layerWidth : '100%', height: srcDoc ? frameHeight : placeholderHeight, transform: srcDoc ? transform : undefined }}>
+    {!frameReady && !chunkError && <WorkbenchSkeleton format={session.format} locale={locale} pageHeight={srcDoc ? scaledHeight : placeholderHeight} />}
+    <div className="fixed-canvas-layer" data-preview-loading={!frameReady || undefined} style={{ width: srcDoc ? layerWidth : '100%', height: srcDoc ? frameHeight : placeholderHeight, transform: srcDoc ? transform : undefined }}>
     {srcDoc ? <FixedPreviewFrame frame={frame} sandbox={frameSandbox} title={localizeDynamic(locale, `HCD 分片 ${descriptor.sequence + 1}`)} source={srcDoc} height={frameHeight} width={session.format === 'pptx' ? canvasWidth : undefined} onReady={() => {
+      setFrameReady(true)
       setFrameLocale()
       findDirectTarget()
       highlightSearchTarget()
@@ -2153,8 +2161,7 @@ function LazyChunk({ notePanel = false, onNodesReady, onObjectsReady, onObjectPi
         setFrameDocument(doc)
         setPdfRaster(doc.querySelector<HTMLImageElement>('img.hcd-pdf-page-raster'))
       }
-    }} />
-      : <div className="skeleton" style={{ minHeight: placeholderHeight }}>{localizeDynamic(locale, session.format === 'pptx' ? `幻灯片 ${descriptor.sequence + 1}` : `第 ${descriptor.sequence + 1} 个分片`)}</div>}
+    }} /> : null}
     {!readOnly && ['pdf', 'pptx'].includes(session.format) && selected && directTarget && createPortal(<div className="hcd-direct-editor"><FixedTextBoxEditor key={selected.nodeId} text={draft} disabled={saving} onChange={onDraft} onReady={onEditorReady} autoFocus={session.format === 'pptx' ? 'start' : true} onSave={value => onSave(selected, value)} onCancel={onCancel} /></div>, directTarget)}
     {!readOnly && newBox && newTarget && createPortal(<div className="hcd-direct-editor"><FixedTextBoxEditor text={newDraft} disabled={saving} onChange={onNewDraft} onReady={onEditorReady} autoFocus onSave={value => onSaveNew(newBox, value)} onCancel={onCancelNew} /></div>, newTarget)}
     {!readOnly && srcDoc && <div className={`fixed-page-hitboxes ${session.format === 'pdf' ? 'centered' : ''}`} style={{ width: canvasWidth }}>

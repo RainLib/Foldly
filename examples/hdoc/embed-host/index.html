@@ -1,5 +1,82 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>折页 · 项目工作台</title></head>
-  <body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>折页 · 项目工作台</title>
+    <script>
+      try {
+        const appearance = localStorage.getItem('hcd-appearance-v1');
+        if (appearance === 'light' || appearance === 'dark') document.documentElement.dataset.bootTheme = appearance;
+      } catch {}
+    </script>
+    <style>
+      .workbench-boot {
+        --boot-bg: #f2f5f5; --boot-paper: #fff; --boot-mark: #1e2b2e;
+        --boot-text: #192726; --boot-muted: #5a6e6a; --boot-line: #dce7e3; --boot-glint: #79c2af;
+        position: fixed; inset: 0; z-index: 10; display: grid; place-items: center;
+        padding: 24px; box-sizing: border-box; background: var(--boot-bg);
+        color: var(--boot-text); font: 15px/1.5 system-ui, sans-serif;
+      }
+      @media (prefers-color-scheme: dark) {
+        html:not([data-boot-theme="light"]) .workbench-boot {
+          --boot-bg: #181d22; --boot-paper: #242d33; --boot-mark: #e7eeed;
+          --boot-text: #eef4f3; --boot-muted: #adbfbb; --boot-line: #394b4a; --boot-glint: #85cdb8;
+        }
+      }
+      html[data-boot-theme="dark"] .workbench-boot {
+        --boot-bg: #181d22; --boot-paper: #242d33; --boot-mark: #e7eeed;
+        --boot-text: #eef4f3; --boot-muted: #adbfbb; --boot-line: #394b4a; --boot-glint: #85cdb8;
+      }
+      #root:not(:empty):not(:has(> .office-desk[data-catalog-loading="true"])) + .workbench-boot { display: none }
+      .workbench-boot-panel { display: grid; justify-items: center; gap: 24px; text-align: center }
+      .workbench-boot-fold {
+        display: grid; place-items: center; position: relative; width: 86px; height: 86px;
+        border: 1px solid var(--boot-line); border-radius: 25px; background: var(--boot-paper);
+        color: var(--boot-mark); box-shadow: 0 16px 36px #1c444219; isolation: isolate;
+      }
+      .workbench-boot-fold::after {
+        content: ""; position: absolute; inset: -1px; border: 1.5px solid var(--boot-glint); border-radius: inherit;
+        animation: workbench-fold-outline 1.9s ease-out infinite;
+      }
+      .workbench-boot-fold svg { width: 53px; height: 53px; display: block }
+      .workbench-boot-name { margin: 0; font-size: 22px; font-weight: 660; letter-spacing: -.025em }
+      .workbench-boot-message { margin: 5px 0 0; color: var(--boot-muted); font-size: 13px }
+      .workbench-boot-track { width: 144px; height: 3px; overflow: hidden; border-radius: 4px; background: var(--boot-line) }
+      .workbench-boot-track::after {
+        content: ""; display: block; width: 58%; height: 100%;
+        border-radius: inherit; background: var(--boot-glint); animation: workbench-boot-sweep 1.45s ease-in-out infinite;
+      }
+      .workbench-boot-fold.boot-stopped::after { animation: none; opacity: 0 }
+      .workbench-boot-retry {
+        padding: 7px 18px; border: 1px solid var(--boot-line); border-radius: 8px;
+        color: var(--boot-text); background: var(--boot-paper); font: inherit; cursor: pointer;
+      }
+      @keyframes workbench-boot-sweep { from { transform: translateX(-105%) } to { transform: translateX(180%) } }
+      @keyframes workbench-fold-outline {
+        0% { transform: scale(1); opacity: .68 }
+        80%, 100% { transform: scale(1.2); opacity: 0 }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .workbench-boot-fold::after, .workbench-boot-track::after { animation: none }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <main class="workbench-boot" data-loading-stage="workspace" role="status" aria-label="正在打开工作台">
+      <div class="workbench-boot-panel">
+        <span class="workbench-boot-fold" aria-hidden="true">
+          <svg viewBox="0 0 32 32">
+            <rect width="32" height="32" rx="9" fill="currentColor"/>
+            <path d="M6 21 13.2 8.8c.6-1 1.1-1.4 2-1.4h9.5L17 21Z" fill="var(--boot-paper)"/>
+            <path d="m14.5 23.7 8.3-13.8 3.1 5.1-5 8.7Z" fill="var(--boot-paper)" opacity=".60"/>
+          </svg>
+        </span>
+        <div><p class="workbench-boot-name">折页 Office</p><p class="workbench-boot-message">正在打开工作台</p></div>
+        <div class="workbench-boot-track" aria-hidden="true"></div>
+      </div>
+    </main>
+    <script type="module" src="/src/boot.ts"></script>
+  </body>
 </html>
