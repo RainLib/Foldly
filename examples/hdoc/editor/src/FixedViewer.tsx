@@ -1865,7 +1865,8 @@ function LazyChunk({ notePanel = false, onNodesReady, onObjectsReady, onObjectPi
     const request = new AbortController()
     const render = async () => {
       const chunk = await (await api(session, `/chunks/${descriptor.sequence}${revision === null ? '' : `?revision=${revision}`}`, { signal: request.signal })).json() as { html: string; presentationHtml?: string; map: { entries: Array<{ nodeId: string; nodeHash: string; source: { nodeKind: string; editable: boolean; createdInHcd: boolean } }> } }
-      const parsed = new DOMParser().parseFromString(chunk.presentationHtml ?? chunk.html, 'text/html')
+      const presentation = chunk.presentationHtml ?? chunk.html
+      const parsed = new DOMParser().parseFromString(presentation, 'text/html')
       const canvas = parsed.querySelector('.hcd-pdf-page,.hcd-slide') as HTMLElement | null
       const mapped = new Map(Array.from(parsed.querySelectorAll('[data-hcd-id]'), element => [element.getAttribute('data-hcd-id'), element]))
       const textNodes = chunk.map.entries.filter(entry => entry.source.nodeKind !== 'image').map(entry => {
@@ -1899,7 +1900,7 @@ function LazyChunk({ notePanel = false, onNodesReady, onObjectsReady, onObjectPi
             || anchor?.getAttribute('data-hcd-font-patched') === 'true',
         }
       })
-      const hashes = Array.from(new Set(Array.from(chunk.html.matchAll(/asset:\/\/sha256\/([0-9a-f]{64})/g), match => match[1])))
+      const hashes = Array.from(new Set(Array.from(presentation.matchAll(/asset:\/\/sha256\/([0-9a-f]{64})/g), match => match[1])))
       if (hashes.length > 64) throw new Error(`分片 ${descriptor.sequence} 引用过多资产`)
       const assets = await Promise.all(hashes.map(async hash => {
         let cached = assetCache.current.get(hash)
@@ -1921,7 +1922,7 @@ function LazyChunk({ notePanel = false, onNodesReady, onObjectsReady, onObjectPi
         return [hash, await cached] as const
       }))
       const replacements = new Map(assets)
-      let fragment = chunk.html
+      let fragment = presentation
       if (session.format === 'pptx' && canvas?.querySelector('.hcd-slide-group')) {
         keepNativeGroupTextSize(canvas)
         fragment = parsed.body.innerHTML

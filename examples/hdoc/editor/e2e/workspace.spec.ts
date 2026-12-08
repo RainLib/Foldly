@@ -2765,6 +2765,12 @@ for (const format of ['pdf', 'pptx']) test(`fixed input journal restores a new $
 
 test('PowerPoint draws a text box on the target slide and exports the dragged geometry', async ({ page, request }, info) => {
   const id = 'ppt-drag-textbox', text = 'DRAGGED_BOX_NATIVE_7429'
+  await page.route(url => url.pathname.endsWith(`/${id}/chunks/1`), async route => {
+    const response = await route.fetch()
+    const chunk = await response.json()
+    const html = chunk.html.replace(/<span class="hcd-slide-list-marker"[^>]*>[^<]*<\/span>/g, '')
+    await route.fulfill({ response, json: { ...chunk, html, presentationHtml: chunk.html } })
+  })
   await open(page, id)
   const active = page.locator('.document-tab-panel:not([hidden])')
   const slide = active.locator('.pptx-pages .fixed-page').nth(1)
