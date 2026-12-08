@@ -1,14 +1,33 @@
 //! Server-owned rich text inside one stable Word text anchor. Subruns do not
 //! create source identities: the original w:t ordinal remains the export key.
-use crate::{EditorInline, HcdError};
+use crate::{EditorInline, EditorTextFormat, HcdError};
 use quick_xml::{events::Event, Reader};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocxInlineRun {
     pub text: String,
-    pub bold: bool,
-    pub italic: bool,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub format: EditorTextFormat,
+}
+
+impl From<&EditorInline> for DocxInlineRun {
+    fn from(inline: &EditorInline) -> Self {
+        Self {
+            text: inline.text.clone(),
+            bold: Some(inline.bold),
+            italic: Some(inline.italic),
+            format: inline.format.clone(),
+        }
+    }
+}
+
+impl DocxInlineRun {
+    pub fn inherit_unchanged_emphasis(&mut self, bold: bool, italic: bool) {
+        self.bold = self.bold.filter(|value| *value != bold);
+        self.italic = self.italic.filter(|value| *value != italic);
+    }
 }
 
 pub fn extract_docx_inline_runs(
@@ -52,14 +71,19 @@ pub fn extract_docx_inline_runs(
                     if start.name().as_ref() != b"em"
                         || current.is_none()
                         || active.is_some()
-                        || !matches!(marks.as_str(), "00" | "01" | "10" | "11")
+                        || marks.len() != 2
+                        || !marks.bytes().all(|mark| matches!(mark, b'0' | b'1' | b'-'))
                     {
                         return Err(HcdError::InvalidBundle("invalid Word inline marker".into()));
                     }
                     active = Some(DocxInlineRun {
                         text: String::new(),
-                        bold: marks.starts_with('1'),
-                        italic: marks.ends_with('1'),
+                        bold: decode_emphasis(marks.as_bytes()[0]),
+                        italic: decode_emphasis(marks.as_bytes()[1]),
+                        format: attrs
+                            .get("data-hcd-typed-text")
+                            .map(|value| EditorTextFormat::from_css(value))
+                            .unwrap_or_default(),
                     });
                 }
             }
@@ -116,15 +140,38 @@ pub fn extract_docx_inline_runs(
     Ok(runs)
 }
 
+fn decode_emphasis(mark: u8) -> Option<bool> {
+    match mark {
+        b'0' => Some(false),
+        b'1' => Some(true),
+        _ => None,
+    }
+}
+
+fn encode_emphasis(mark: Option<bool>) -> char {
+    match mark {
+        Some(true) => '1',
+        Some(false) => '0',
+        None => '-',
+    }
+}
+
 pub(crate) fn render_docx_inline_runs(runs: &[DocxInlineRun]) -> String {
     runs.iter()
         .map(|run| {
+            let css = run.format.css();
+            let formatting = if css.is_empty() {
+                String::new()
+            } else {
+                format!(r#" data-hcd-typed-text="{}""#, quick_xml::escape::escape(&css))
+            };
             format!(
-                "<em data-hcd-docx-inline=\"{}{}\" style=\"font-weight:{};font-style:{}\">{}</em>",
-                u8::from(run.bold),
-                u8::from(run.italic),
-                if run.bold { "bold" } else { "normal" },
-                if run.italic { "italic" } else { "normal" },
+                "<em data-hcd-docx-inline=\"{}{}\"{formatting} style=\"font-weight:{};font-style:{};{}\">{}</em>",
+                encode_emphasis(run.bold),
+                encode_emphasis(run.italic),
+                run.bold.map_or("inherit", |bold| if bold { "bold" } else { "normal" }),
+                run.italic.map_or("inherit", |italic| if italic { "italic" } else { "normal" }),
+                quick_xml::escape::escape(&css),
                 run.text
                     .replace('&', "&amp;")
                     .replace('<', "&lt;")
@@ -157,8 +204,7 @@ pub(crate) fn splice_docx_inline_runs(
             offset += chars.len();
             DocxInlineRun {
                 text,
-                bold: run.bold,
-                italic: run.italic,
+                ..run.clone()
             }
         })
         .collect()
@@ -166,9 +212,9 @@ pub(crate) fn splice_docx_inline_runs(
 
 /// Scalar offsets assign unchanged prefixes/suffixes to their source anchor.
 /// Insertions use the adjoining source run. Editable marks come from the new
-/// content, while size, colour, language, spacing and paragraph layout stay on
-/// the original wrappers. Link changes still require a structural rewrite.
-pub(crate) fn distribute_docx_inlines(
+/// content while untouched formatting stays on the original wrappers.
+/// Link changes still require a structural rewrite.
+pub fn distribute_docx_inlines(
     original: &[EditorInline],
     replacement: &[EditorInline],
 ) -> Option<Vec<(String, Vec<EditorInline>)>> {
@@ -234,7 +280,7 @@ pub(crate) fn distribute_docx_inlines(
             }
             remaining -= text.chars().count();
             inlines.push(EditorInline {
-                format: Default::default(),
+                format: run.format.clone(),
                 text,
                 node_id: Some(id.clone()),
                 bold: run.bold,
@@ -247,7 +293,7 @@ pub(crate) fn distribute_docx_inlines(
                 .iter()
                 .find(|run| run.node_id.as_ref() == Some(&id))?;
             inlines.push(EditorInline {
-                format: Default::default(),
+                format: before.format.clone(),
                 text: String::new(),
                 node_id: Some(id.clone()),
                 bold: before.bold,
@@ -269,31 +315,39 @@ mod tests {
         let runs = vec![
             DocxInlineRun {
                 text: "甲😀甲".into(),
-                bold: true,
-                italic: false,
+                bold: Some(true),
+                italic: Some(false),
+                format: Default::default(),
             },
             DocxInlineRun {
                 text: "甲甲".into(),
-                bold: false,
-                italic: true,
+                bold: None,
+                italic: Some(true),
+                format: Default::default(),
             },
         ];
         let edited = splice_docx_inline_runs(&runs, 3, 0, "甲");
         assert_eq!(edited[0].text, "甲😀甲甲");
         assert_eq!(edited[1], runs[1]);
-        assert!(edited[0].bold);
+        assert_eq!(edited[0].bold, Some(true));
         let edited = splice_docx_inline_runs(&edited, 1, 4, "改");
         assert_eq!(edited[0].text, "甲改");
         assert_eq!(edited[1].text, "甲");
-        assert!(edited[1].italic);
+        assert_eq!(edited[1].italic, Some(true));
     }
 
     #[test]
     fn rich_text_markers_must_account_for_every_character_without_nested_markup() {
         let runs = [DocxInlineRun {
             text: "中文😀<&".into(),
-            bold: false,
-            italic: true,
+            bold: None,
+            italic: Some(true),
+            format: EditorTextFormat {
+                underline: true,
+                font: Some("宋体".into()),
+                size_half_points: Some(33),
+                color: Some("24638A".into()),
+            },
         }];
         let html = format!(
             "<p><span data-hcd-id=\"n_test\" data-hcd-node-hash=\"hash\">{}</span></p>",
@@ -303,7 +357,7 @@ mod tests {
         for broken in [
             html.replace("</span>", "lost</span>"),
             html.replace("中文", "<em>中文</em>"),
-            html.replace("=\"01\"", "=\"bad\""),
+            html.replace("=\"-1\"", "=\"bad\""),
             html.replace("</em>", ""),
         ] {
             assert!(extract_docx_inline_runs(&broken).is_err(), "{broken}");

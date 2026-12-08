@@ -148,6 +148,7 @@ test.beforeAll(async () => {
     'word-local':'examples/hdoc/editor/e2e/fixtures/word-page-layout.docx',
     'word-view':'examples/hdoc/editor/e2e/fixtures/word-page-layout.docx',
     'export-word':'examples/hdoc/editor/e2e/fixtures/word-page-layout.docx',
+    'export-word-typography':'examples/hdoc/editor/e2e/fixtures/word-page-layout.docx',
     'fidelity-word':'examples/hdoc/editor/e2e/fixtures/word-page-layout.docx',
     'table-edit':'examples/hdoc/editor/e2e/fixtures/word-table-edit.docx',
     'table-appearance':'examples/hdoc/editor/e2e/fixtures/word-table-edit.docx',
@@ -3001,6 +3002,108 @@ test('Word export downloads use the document title and selected extension and co
     expect(read.status,read.stderr).toBe(0); expect(read.stdout).toContain('COVER TITLE')
     await page.screenshot({path:info.outputPath(`word-export-${mode}.png`)})
   }
+})
+
+test('Word keeps title size, mixed run formatting and sections in the downloaded DOCX', async ({page}, info) => {
+  const id = 'export-word-typography'
+  await page.setViewportSize({ width: 1920, height: 1080 })
+  await open(page, id)
+  const active = page.locator('.document-tab-panel:not([hidden])')
+  const body = active.locator('.hcd-editor-body')
+  await expect(body).toHaveAttribute('contenteditable', 'true')
+
+  await body.getByText('LANDSCAPE START', { exact: true }).click()
+  await active.getByRole('button', { name: '标题', exact: true }).click()
+  await expect(body.locator('h2')).toHaveText('LANDSCAPE START')
+  await active.getByRole('button', { name: '居中', exact: true }).click()
+
+  const paragraph = body.locator('p').filter({ hasText: 'Landscape text stays in section two.' })
+  await paragraph.click()
+  await paragraph.evaluate(node => {
+    const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode()!
+    const selection = window.getSelection()!
+    selection.setBaseAndExtent(text, 0, text, 'Landscape text'.length)
+  })
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('Landscape text')
+  await active.getByRole('button', { name: '加粗', exact: true }).click()
+  await active.getByRole('button', { name: '斜体', exact: true }).click()
+  await active.getByRole('button', { name: '下划线', exact: true }).click()
+  await active.getByLabel('字体', { exact: true }).selectOption('Arial')
+  await active.getByLabel('字号', { exact: true }).selectOption('18')
+  await active.getByLabel('文字颜色', { exact: true }).fill('#24638a')
+  await active.getByRole('button', { name: '保存点', exact: true }).click()
+
+  const headers = { Authorization: `Bearer ${token(id, 'typography-qa')}` }
+  await expect.poll(async () => {
+    const projection = await (await fetch(`${apiUrl}/v1/documents/${id}/editor`, { headers })).json()
+    return projection.blocks.flatMap((block: {content: {inlines: Array<{text:string}>}}) => block.content.inlines)
+      .find((inline: {text:string}) => inline.text === 'Landscape text')
+  }).toMatchObject({ bold: true, italic: true, format: { underline: true, font: 'Arial', sizeHalfPoints: 36, color: '24638A' } })
+  await reopenWithScope(page, 'read')
+  const preview = active.locator('.word-page-preview iframe').contentFrame()
+  const title = preview.locator('h2').filter({ hasText: 'LANDSCAPE START' })
+  await expect(title).toHaveCSS('font-size', '24px')
+  await expect(title).toHaveCSS('font-weight', '700')
+  await expect(title).toHaveCSS('text-align', 'center')
+  const span = preview.locator('[data-hcd-docx-inline]').filter({ hasText: /^Landscape text$/ })
+  await expect(span).toHaveCSS('font-size', '24px')
+  await expect(span).toHaveCSS('font-weight', '700')
+  await expect(span).toHaveCSS('font-style', 'italic')
+  await expect(span).toHaveCSS('text-decoration-line', 'underline')
+  await expect(span).toHaveCSS('color', 'rgb(36, 99, 138)')
+  await expect(preview.locator('.hcd-virtual-page').first()).toBeVisible()
+  await expect(preview.locator('body')).toHaveAttribute('data-hcd-page-count', /^[2-9]\d*$/)
+  await title.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: info.outputPath('workbench-typography.png') })
+
+  await active.locator('.export-control summary').click()
+  await expect(active.getByLabel('导出方式', { exact: true })).toHaveValue('source')
+  await active.getByRole('button', { name: '准备下载', exact: true }).click()
+  const link = active.locator('.download-ready')
+  await expect(link).toBeVisible()
+  const download = page.waitForEvent('download')
+  await link.click()
+  const output = info.outputPath('formatted.docx')
+  await (await download).saveAs(output)
+  const input = resolve(root, 'service', 'sources', `${id}.docx`)
+  const check = spawnSync('python3', ['-c', `
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+import sys
+
+ns = {'w':'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
+attr = '{' + ns['w'] + '}'
+part = 'word/document.xml'
+with ZipFile(sys.argv[1]) as old, ZipFile(sys.argv[2]) as new:
+    assert new.testzip() is None
+    assert set(old.namelist()) == set(new.namelist())
+    assert all(old.read(name) == new.read(name) for name in old.namelist() if name != part)
+    original, exported = ET.fromstring(old.read(part)), ET.fromstring(new.read(part))
+    for tag in ('sectPr', 'tbl'):
+        assert [ET.tostring(node) for node in original.findall('.//w:'+tag, ns)] == [ET.tostring(node) for node in exported.findall('.//w:'+tag, ns)]
+
+def text(node):
+    return ''.join(part.text or '' for part in node.findall('.//w:t', ns))
+def val(node, path):
+    return node.find(path, ns).get(attr + 'val')
+body = exported.find('w:body', ns)
+heading = next(node for node in body.findall('w:p', ns) if text(node) == 'LANDSCAPE START')
+assert val(heading, 'w:pPr/w:outlineLvl') == '1'
+assert val(heading, 'w:pPr/w:jc') == 'center'
+assert val(heading, 'w:r/w:rPr/w:sz') == '36'
+assert val(heading, 'w:r/w:rPr/w:b') == '1'
+paragraph = next(node for node in body.findall('w:p', ns) if text(node).startswith('Landscape text stays'))
+selected = next(run for run in paragraph.findall('w:r', ns) if text(run) == 'Landscape text')
+assert val(selected, 'w:rPr/w:b') == val(selected, 'w:rPr/w:i') == '1'
+assert val(selected, 'w:rPr/w:u') == 'single'
+assert val(selected, 'w:rPr/w:sz') == '36'
+assert val(selected, 'w:rPr/w:color') == '24638A'
+assert selected.find('w:rPr/w:rFonts', ns).get(attr + 'ascii') == 'Arial'
+`, input, output], { encoding: 'utf8' })
+  expect(check.status, check.stderr).toBe(0)
+  const reopened = spawnSync(binary, ['view', output, 'text'], { encoding: 'utf8' })
+  expect(reopened.status, reopened.stderr).toBe(0)
+  expect(reopened.stdout).toContain('Landscape text stays in section two.')
 })
 
 test('Word high fidelity downloads preserve native parts and match every preview page and paper size', async ({page,context},info) => {

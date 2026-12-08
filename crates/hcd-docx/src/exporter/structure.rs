@@ -2,7 +2,7 @@
 //! cells and paragraphs keep their original OOXML; only grid/merge geometry and
 //! genuinely new content are generated. Running regions never pass through HTML.
 use super::*;
-use hcd_core::{EditorBlockKind, EditorBlockView};
+use hcd_core::{DocxEditorHeading, EditorAlignment, EditorBlockKind, EditorBlockView};
 
 #[derive(Clone)]
 enum Xml {
@@ -199,7 +199,9 @@ pub(super) fn live_dirty(
                     }
                     continue;
                 }
-                if original.contains_key(&entry.node_id) || restored_text(&entry) {
+                if entry.source.node_kind == "text" && original.contains_key(&entry.node_id)
+                    || restored_text(&entry)
+                {
                     parts.insert(entry.source.part.clone());
                     nodes.insert(entry.node_id);
                 }
@@ -249,22 +251,6 @@ pub(super) fn document(
         .into_iter()
         .filter(|b| b.region == "body")
         .collect::<Vec<_>>();
-    let alignments: HashMap<_, _> = original
-        .iter()
-        .map(|block| (&block.block_id, block.content.alignment))
-        .collect();
-    if current.iter().any(|block| {
-        block
-            .content
-            .inlines
-            .iter()
-            .any(|inline| !inline.format.is_empty())
-            || alignments.get(&block.block_id).copied().flatten() != block.content.alignment
-    }) {
-        return Err(bad(
-            "This revision has typed Word formatting changes. Use the editable DOCX rebuild",
-        ));
-    }
     let native = body
         .elements()
         .filter(|e| matches!(e.name.as_str(), "p" | "tbl"))
@@ -285,7 +271,9 @@ pub(super) fn document(
         .collect();
     let heading_styles = if current.iter().any(|block| {
         block.content.kind == EditorBlockKind::Heading
-            && !by_id.contains_key(block.block_id.as_str())
+            && by_id.get(block.block_id.as_str()).is_none_or(|(old, _)| {
+                old.content.kind != block.content.kind || old.content.level != block.content.level
+            })
     }) {
         read_heading_styles(archive)?
     } else {
@@ -353,12 +341,30 @@ pub(super) fn document(
     let mut previous: Option<&Element> = None;
     for block in &current {
         if let Some((old, element)) = by_id.get(block.block_id.as_str()) {
-            if block.content.kind != old.content.kind || block.content.level != old.content.level {
-                return Err(bad(
-                    "changing an existing paragraph type needs a native paragraph-property rewrite",
-                ));
-            }
-            if element.name == "tbl" && block.read_only_html != old.read_only_html {
+            if element.name == "p" && !block.read_only {
+                let changed_heading = block.content.kind != old.content.kind
+                    || block.content.level != old.content.level;
+                let heading = if changed_heading && block.content.kind == EditorBlockKind::Heading {
+                    Some(heading_properties(block, &heading_styles)?)
+                } else {
+                    None
+                };
+                if changed_heading
+                    && (old.content.kind != EditorBlockKind::Paragraph || heading.is_none())
+                {
+                    return Err(bad(
+                        "this paragraph type change has no native representation",
+                    ));
+                }
+                content.push_str(&existing_paragraph(
+                    block,
+                    old,
+                    element,
+                    updates,
+                    &ordinals,
+                    heading.as_ref(),
+                )?);
+            } else if element.name == "tbl" && block.read_only_html != old.read_only_html {
                 let html = html_element(block)?;
                 content.push_str(&table(
                     &html,
@@ -371,7 +377,7 @@ pub(super) fn document(
             } else {
                 content.push_str(&rewritten(element, updates)?);
             }
-            previous = Some(element);
+            previous = (element.name == "p").then_some(element);
             available_width = widths[block.block_id.as_str()].1;
         } else if block.read_only
             && block
@@ -395,9 +401,13 @@ pub(super) fn document(
                 return Err(bad("new hyperlinks require a native relationship rewrite"));
             }
             if block.content.kind == EditorBlockKind::Heading {
-                content.push_str(&heading_from_block(block, &heading_styles)?);
+                let heading = heading_properties(block, &heading_styles)?;
+                let ppr =
+                    paragraph_properties(None, block.content.alignment.map(Some), Some(&heading));
+                let runs = rich_text::block_runs(block, "", Some(heading.layout.size_half_points))?;
+                content.push_str(&format!("<w:p>{ppr}{runs}</w:p>"));
             } else {
-                content.push_str(&paragraph_from_block(block, previous));
+                content.push_str(&paragraph_from_block(block, previous)?);
             }
         } else {
             return Err(bad(
@@ -470,29 +480,38 @@ fn read_heading_styles(archive: &mut StreamingOxmlArchive) -> Result<Vec<Xml>, H
         std::str::from_utf8(&bytes).map_err(|error| HcdError::InvalidBundle(error.to_string()))?;
     parse(source)
 }
-fn heading_from_block(block: &EditorBlockView, styles: &[Xml]) -> Result<String, HcdError> {
+struct HeadingProperties<'a> {
+    style_id: Option<&'a str>,
+    outline_level: u8,
+    layout: DocxEditorHeading,
+}
+
+fn heading_properties<'a>(
+    block: &EditorBlockView,
+    styles: &'a [Xml],
+) -> Result<HeadingProperties<'a>, HcdError> {
     let level = block
         .content
         .level
-        .filter(|level| (1..=6).contains(level))
-        .ok_or_else(|| bad("new Word heading has an invalid outline level"))?;
+        .ok_or_else(|| bad("missing Word heading level"))?;
+    let layout =
+        hcd_core::docx_editor_heading(level).ok_or_else(|| bad("invalid Word heading level"))?;
     let standard_id = format!("Heading{level}");
-    let paragraphs = styles
-        .iter()
-        .find_map(|node| match node {
-            Xml::Element(element) if element.name == "styles" => Some(element),
-            _ => None,
-        })
-        .into_iter()
-        .flat_map(Element::elements)
-        .filter(|element| element.name == "style" && element.attr("type") == Some("paragraph"))
-        .collect::<Vec<_>>();
-    let style_id = paragraphs
-        .iter()
+    let styles = styles.iter().find_map(|node| match node {
+        Xml::Element(element) if element.name == "styles" => Some(element),
+        _ => None,
+    });
+    let paragraphs = || {
+        styles
+            .into_iter()
+            .flat_map(Element::elements)
+            .filter(|style| style.name == "style" && style.attr("type") == Some("paragraph"))
+    };
+    let style_id = paragraphs()
         .filter_map(|style| style.attr("styleId"))
         .find(|id| id.eq_ignore_ascii_case(&standard_id))
         .or_else(|| {
-            paragraphs.into_iter().find_map(|style| {
+            paragraphs().find_map(|style| {
                 let id = style.attr("styleId")?;
                 let style_level = crate::office_features::heading_style_level(id).or_else(|| {
                     style
@@ -503,78 +522,242 @@ fn heading_from_block(block: &EditorBlockView, styles: &[Xml]) -> Result<String,
                 (style_level == Some(level)).then_some(id)
             })
         });
-    let style = style_id
-        .map(|id| format!(r#"<w:pStyle w:val="{}"/>"#, escaped(id)))
-        .unwrap_or_default();
-    let run_properties = block
-        .content
-        .font
-        .as_ref()
-        .map_or_else(String::new, |font| {
-            let attributes = [
-                ("ascii", font.latin.as_deref()),
-                ("hAnsi", font.latin.as_deref()),
-                ("eastAsia", font.east_asia.as_deref()),
-                ("cs", font.bidi.as_deref()),
-            ]
-            .into_iter()
-            .filter_map(|(slot, face)| face.map(|face| format!(r#" w:{slot}="{}""#, escaped(face))))
-            .collect::<String>();
-            format!("<w:rPr><w:rFonts{attributes}/></w:rPr>")
-        });
-    let outline_level = level - 1;
-    // When the source has no heading style, keep its default typeface and give
-    // the new heading a native outline level and bold emphasis.
-    let text = paragraph_runs(block, &run_properties, style_id.is_none());
-    Ok(format!(
-        r#"<w:p><w:pPr>{style}<w:keepNext/><w:outlineLvl w:val="{outline_level}"/></w:pPr>{text}</w:p>"#
-    ))
+    Ok(HeadingProperties {
+        style_id,
+        outline_level: level - 1,
+        layout,
+    })
 }
 
-fn paragraph_from_block(block: &EditorBlockView, template: Option<&Element>) -> String {
-    let ppr = template
-        .and_then(|e| e.descendant("pPr"))
-        .map(|pr| {
-            format!(
-                "<w:pPr>{}</w:pPr>",
-                pr.elements()
-                    .filter(|e| e.name != "sectPr")
-                    .map(Element::raw)
-                    .collect::<String>()
-            )
-        })
-        .unwrap_or_default();
-    let rpr = first_property(template, "rPr");
-    let text = paragraph_runs(block, &rpr, false);
-    format!("<w:p>{ppr}{text}</w:p>")
-}
+// CT_PPr's member order keeps section properties and tracked property changes
+// at the end, even when new direct formatting is added to an existing paragraph.
+const PARAGRAPH_PROPERTIES: &[&str] = &[
+    "pStyle",
+    "keepNext",
+    "keepLines",
+    "pageBreakBefore",
+    "framePr",
+    "widowControl",
+    "numPr",
+    "suppressLineNumbers",
+    "pBdr",
+    "shd",
+    "tabs",
+    "suppressAutoHyphens",
+    "kinsoku",
+    "wordWrap",
+    "overflowPunct",
+    "topLinePunct",
+    "autoSpaceDE",
+    "autoSpaceDN",
+    "bidi",
+    "adjustRightInd",
+    "snapToGrid",
+    "spacing",
+    "ind",
+    "contextualSpacing",
+    "mirrorIndents",
+    "suppressOverlap",
+    "jc",
+    "textDirection",
+    "textAlignment",
+    "textboxTightWrap",
+    "outlineLvl",
+    "divId",
+    "cnfStyle",
+    "rPr",
+    "sectPr",
+    "pPrChange",
+];
 
-fn paragraph_runs(block: &EditorBlockView, rpr: &str, default_bold: bool) -> String {
-    block
-        .content
-        .inlines
-        .iter()
-        .map(|i| {
-            let mut props = rpr.to_owned();
-            let bold = i.bold || default_bold;
-            if bold || i.italic {
-                let marks = format!(
-                    "{}{}",
-                    if bold { "<w:b/>" } else { "" },
-                    if i.italic { "<w:i/>" } else { "" }
-                );
-                props = if props.is_empty() {
-                    format!("<w:rPr>{marks}</w:rPr>")
+fn paragraph_properties(
+    original: Option<&Element>,
+    alignment: Option<Option<EditorAlignment>>,
+    heading: Option<&HeadingProperties<'_>>,
+) -> String {
+    let mut properties: Vec<_> = original
+        .into_iter()
+        .flat_map(Element::elements)
+        .map(|element| (element.name.as_str(), element.raw()))
+        .collect();
+    let order = |name: &str| {
+        PARAGRAPH_PROPERTIES
+            .iter()
+            .position(|property| *property == name)
+    };
+    let mut set = |name: &'static str, xml: Option<String>| {
+        properties.retain(|(property, _)| *property != name);
+        if let Some(xml) = xml {
+            let index = properties
+                .iter()
+                .position(|(property, _)| order(property) > order(name))
+                .unwrap_or(properties.len());
+            properties.insert(index, (name, xml));
+        }
+    };
+    if let Some(heading) = heading {
+        let margin = heading.layout.margin_twips;
+        set(
+            "pStyle",
+            heading
+                .style_id
+                .map(|id| format!(r#"<w:pStyle w:val="{}"/>"#, escaped(id))),
+        );
+        set("keepNext", Some("<w:keepNext/>".into()));
+        set(
+            "spacing",
+            Some(format!(
+                r#"<w:spacing w:before="{margin}" w:after="{margin}" w:line="240" w:lineRule="auto"/>"#
+            )),
+        );
+        set(
+            "outlineLvl",
+            Some(format!(
+                r#"<w:outlineLvl w:val="{}"/>"#,
+                heading.outline_level
+            )),
+        );
+    }
+    if let Some(alignment) = alignment {
+        set(
+            "jc",
+            alignment.map(|alignment| {
+                let value = if alignment == EditorAlignment::Justify {
+                    "both"
                 } else {
-                    props.replace("</w:rPr>", &format!("{marks}</w:rPr>"))
+                    alignment.css()
                 };
+                format!(r#"<w:jc w:val="{value}"/>"#)
+            }),
+        );
+    }
+    if properties.is_empty() {
+        String::new()
+    } else {
+        let inner: String = properties.into_iter().map(|(_, value)| value).collect();
+        format!("<w:pPr>{inner}</w:pPr>")
+    }
+}
+
+fn existing_paragraph(
+    block: &EditorBlockView,
+    old: &EditorBlockView,
+    element: &Element,
+    updates: &BTreeMap<u64, TextUpdate>,
+    ordinals: &HashMap<&str, u64>,
+    heading: Option<&HeadingProperties<'_>>,
+) -> Result<String, HcdError> {
+    let alignment =
+        (block.content.alignment != old.content.alignment).then_some(block.content.alignment);
+    // Earlier revisions rebuilt Word blocks for font size, underline, or alignment.
+    // Recover the immutable source anchors by block ID before writing native runs.
+    let rebuilt = block.presentation_html.as_deref().is_some_and(|html| {
+        html.split_once('>')
+            .is_some_and(|(start, _)| start.contains(r#"class="hcd-editor-block""#))
+    });
+    let mut appended_runs = String::new();
+    let mut xml = if rebuilt {
+        let font = block.content.font.as_ref().map(|font| HtmlFontNode {
+            latin: font.latin.clone(),
+            east_asia: font.east_asia.clone(),
+            bidi: font.bidi.clone(),
+        });
+        let size = heading.map(|heading| heading.layout.size_half_points);
+        if old.content.inlines.is_empty() && element.count == 0 {
+            if block
+                .content
+                .inlines
+                .iter()
+                .any(|inline| inline.link.is_some())
+            {
+                return Err(bad("new hyperlinks require a native relationship rewrite"));
             }
-            format!(
-                "<w:r>{props}<w:t xml:space=\"preserve\">{}</w:t></w:r>",
-                escaped(&i.text)
-            )
-        })
-        .collect()
+            appended_runs = rich_text::block_runs(block, "", size)?;
+            element.raw()
+        } else {
+            let mapped =
+                hcd_core::distribute_docx_inlines(&old.content.inlines, &block.content.inlines)
+                    .ok_or_else(|| bad("the paragraph cannot be mapped to its original runs"))?;
+            let mut replacements = BTreeMap::new();
+            let source_marks: HashMap<_, _> = old
+                .content
+                .inlines
+                .iter()
+                .filter_map(|inline| {
+                    inline
+                        .node_id
+                        .as_deref()
+                        .map(|id| (id, (inline.bold, inline.italic)))
+                })
+                .collect();
+            for (id, inlines) in mapped {
+                let ordinal = *ordinals
+                    .get(id.as_str())
+                    .ok_or_else(|| bad("native text anchor is missing"))?;
+                let runs: Vec<_> = inlines
+                    .iter()
+                    .map(|inline| {
+                        let mut run = hcd_core::DocxInlineRun::from(inline);
+                        if let Some(&(bold, italic)) = source_marks.get(id.as_str()) {
+                            run.inherit_unchanged_emphasis(bold, italic);
+                        }
+                        if let Some(size) = size {
+                            run.bold = Some(true);
+                            run.format.size_half_points.get_or_insert(size);
+                        }
+                        run
+                    })
+                    .collect();
+                replacements.insert(
+                    ordinal,
+                    TextUpdate {
+                        text: runs.iter().map(|run| run.text.as_str()).collect(),
+                        font: font.clone(),
+                        runs: Some(runs),
+                    },
+                );
+            }
+            rewritten(element, &replacements)?
+        }
+    } else {
+        rewritten(element, updates)?
+    };
+    if alignment.is_some() || heading.is_some() || !appended_runs.is_empty() {
+        let original = element.child("pPr");
+        let ppr = paragraph_properties(original, alignment, heading);
+        if let Some(start) = element.open.strip_suffix("/>") {
+            return Ok(format!("{start}>{ppr}{appended_runs}</w:p>"));
+        }
+        if let Some(original) = original {
+            xml = xml.replacen(&original.raw(), &ppr, 1);
+        } else {
+            xml.insert_str(element.open.len(), &ppr);
+        }
+        xml.insert_str(xml.len() - element.close.len(), &appended_runs);
+    }
+    Ok(xml)
+}
+
+fn paragraph_from_block(
+    block: &EditorBlockView,
+    template: Option<&Element>,
+) -> Result<String, HcdError> {
+    let mut template_properties = template
+        .and_then(|element| element.descendant("pPr"))
+        .cloned();
+    if let Some(properties) = &mut template_properties {
+        properties
+            .children
+            .retain(|child| !matches!(child, Xml::Element(element) if element.name == "sectPr"));
+    }
+    let ppr = paragraph_properties(
+        template_properties.as_ref(),
+        block.content.alignment.map(Some),
+        None,
+    );
+    let rpr = first_property(template, "rPr");
+    let text = rich_text::block_runs(block, &rpr, None)?;
+    Ok(format!("<w:p>{ppr}{text}</w:p>"))
 }
 fn rows(table: &Element) -> Vec<&Element> {
     table
@@ -987,7 +1170,7 @@ fn new_cell_text(html: &Element, template: Option<&Element>) -> Result<String, H
             }
         }
         visit(p, &texts, &mut block.content.inlines);
-        result.push_str(&paragraph_from_block(&block, template));
+        result.push_str(&paragraph_from_block(&block, template)?);
     }
     Ok(result)
 }
@@ -1067,8 +1250,9 @@ mod tests {
         assert!(heading.contains(r#"<w:outlineLvl w:val="1"/>"#));
         assert!(heading.contains(r#"w:ascii="Georgia""#));
         assert!(heading.contains(r#"w:eastAsia="宋体""#));
-        assert_eq!(heading.matches("<w:b/>").count(), 1);
-        assert!(heading.contains("<w:i/>"));
+        assert_eq!(heading.matches(r#"<w:b w:val="1"/>"#).count(), 1);
+        assert!(heading.contains(r#"<w:i w:val="1"/>"#));
+        assert!(heading.contains(r#"<w:sz w:val="36"/>"#));
         assert!(heading.contains("Native Heading 标题"));
         assert_eq!(exported_body.replacen(heading, "", 1), original_body);
     }

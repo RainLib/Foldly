@@ -4,6 +4,7 @@ pub mod canvas;
 mod catalog;
 mod docx_inline;
 pub mod docx_review;
+mod docx_typography;
 mod error;
 mod hash;
 mod html;
@@ -40,7 +41,8 @@ pub use catalog::{
     ThemeFontAction, ThemeFontDecision, ThemeFontReport, ThemeFontSlots, ThemeRevision,
     FONT_CATALOG_SCHEMA, LICENSE_WARN_WINDOW_DAYS, MAX_AUDIT_LIMIT, MAX_FONT_BYTES, THEME_SCHEMA,
 };
-pub use docx_inline::{extract_docx_inline_runs, DocxInlineRun};
+pub use docx_inline::{distribute_docx_inlines, extract_docx_inline_runs, DocxInlineRun};
+pub use docx_typography::{docx_editor_heading, docx_editor_heading_css, DocxEditorHeading};
 pub use error::HcdError;
 pub use hash::{
     hash_bytes, hash_file, hash_reader, node_bloom, node_bloom_might_contain, stable_node_id,

@@ -103,7 +103,15 @@ impl EditorTextFormat {
         }
     }
 
-    fn css(&self) -> String {
+    pub(crate) fn from_css(css: &str) -> Self {
+        let mut format = Self::default();
+        for (name, value) in css_declarations(css) {
+            format.apply_css_property(name, value);
+        }
+        format
+    }
+
+    pub(crate) fn css(&self) -> String {
         let mut css = String::new();
         if self.underline {
             css.push_str("text-decoration:underline;");
@@ -788,16 +796,20 @@ fn block_from_raw(
         .iter()
         .flat_map(|entry| {
             if let Some(runs) = rich_runs.get(&entry.node_id) {
-                let link = marks.get(&entry.node_id).and_then(|marks| marks.2.clone());
+                let mark = marks.get(&entry.node_id);
                 return runs
                     .iter()
                     .map(|run| EditorInline {
-                        format: Default::default(),
+                        format: run.format.clone(),
                         text: run.text.clone(),
                         node_id: Some(entry.node_id.clone()),
-                        bold: run.bold,
-                        italic: run.italic,
-                        link: link.clone(),
+                        bold: run
+                            .bold
+                            .unwrap_or_else(|| mark.is_some_and(|value| value.0)),
+                        italic: run
+                            .italic
+                            .unwrap_or_else(|| mark.is_some_and(|value| value.1)),
+                        link: mark.and_then(|value| value.2.clone()),
                     })
                     .collect::<Vec<_>>();
             }
@@ -954,17 +966,10 @@ fn extract_marks(raw: &str) -> Result<HashMap<String, Marks>, HcdError> {
                 };
                 if let Some(id) = attribute(&start, &reader, "data-hcd-id")? {
                     if attribute(&start, &reader, "data-hcd-node-hash")?.is_some() {
-                        let format = if let Some(style) =
-                            attribute(&start, &reader, "data-hcd-typed-text")?
-                        {
-                            let mut format = EditorTextFormat::default();
-                            for (name, value) in css_declarations(&style) {
-                                format.apply_css_property(name, value);
-                            }
-                            format
-                        } else {
-                            EditorTextFormat::default()
-                        };
+                        let format = attribute(&start, &reader, "data-hcd-typed-text")?
+                            .as_deref()
+                            .map(EditorTextFormat::from_css)
+                            .unwrap_or_default();
                         marks.insert(id, (bold, italic, link.clone(), format));
                     }
                 }
@@ -1464,8 +1469,19 @@ fn apply_operation(
                     "generated block ID collision".to_string(),
                 ));
             }
-            let generated =
-                render_new_block(manifest, patch_id, operation_index, id, block.clone(), None)?;
+            let layout = blocks
+                .get(insertion)
+                .filter(|block| block.region == "body")
+                .or_else(|| insertion.checked_sub(1).and_then(|index| blocks.get(index)));
+            let generated = render_new_block(
+                manifest,
+                patch_id,
+                operation_index,
+                id,
+                block.clone(),
+                None,
+                layout,
+            )?;
             dirty_nodes.extend(generated.entries.iter().map(|entry| entry.node_id.clone()));
             dirty_parts.extend(
                 generated
@@ -1536,6 +1552,8 @@ fn apply_operation(
             validate_content(block)?;
             let old = &blocks[index];
             if let Some(preserved) = replace_text_preserving_presentation(old, block)? {
+                let changed_paragraph_properties =
+                    old.content.alignment != preserved.content.alignment;
                 for entry in &preserved.entries {
                     if old.html != preserved.html {
                         dirty_nodes.insert(entry.node_id.clone());
@@ -1543,7 +1561,7 @@ fn apply_operation(
                     }
                 }
                 blocks[index] = preserved;
-                return Ok(false);
+                return Ok(changed_paragraph_properties);
             }
             let first_node_id = old.entries.first().map(|entry| entry.node_id.clone());
             dirty_nodes.extend(old.entries.iter().map(|entry| entry.node_id.clone()));
@@ -1555,6 +1573,7 @@ fn apply_operation(
                 block_id.clone(),
                 block.clone(),
                 first_node_id,
+                Some(old),
             )?;
             dirty_nodes.extend(generated.entries.iter().map(|entry| entry.node_id.clone()));
             dirty_parts.extend(
@@ -1632,8 +1651,7 @@ fn replace_table_text(
 
 /// A semantic editor coalesces adjacent runs with the same editable marks.
 /// Text-only edits retain Word presentation and HTML source byte ranges.
-/// DOCX bold/italic changes can use subruns inside the stable anchor; other
-/// changes that the source writer cannot express use semantic reconstruction.
+/// DOCX formatting edits use subruns inside the stable source anchor.
 fn replace_text_preserving_presentation(
     original: &Block,
     replacement: &EditorBlockContent,
@@ -1649,21 +1667,25 @@ fn replace_text_preserving_presentation(
     if original.content.kind != replacement.kind
         || original.content.level != replacement.level
         || original.content.font != replacement.font
-        || original.content.alignment != replacement.alignment
+        || !source_docx && original.content.alignment != replacement.alignment
         || original.entries.is_empty()
         || original.entries.iter().any(|entry| !entry.source.editable)
-        || original
-            .content
-            .inlines
-            .iter()
-            .chain(&replacement.inlines)
-            .any(|inline| !inline.format.is_empty())
+        || !source_docx
+            && original
+                .content
+                .inlines
+                .iter()
+                .chain(&replacement.inlines)
+                .any(|inline| !inline.format.is_empty())
         || !(source_docx || source_html)
     {
         return Ok(None);
     }
     fn same_marks(left: &EditorInline, right: &EditorInline) -> bool {
-        left.bold == right.bold && left.italic == right.italic && left.link == right.link
+        left.bold == right.bold
+            && left.italic == right.italic
+            && left.link == right.link
+            && left.format == right.format
     }
     fn groups(inlines: &[EditorInline]) -> Vec<Vec<usize>> {
         let mut result: Vec<Vec<usize>> = Vec::new();
@@ -1697,7 +1719,11 @@ fn replace_text_preserving_presentation(
         // HTML source export can patch original text ranges, but cannot encode
         // changed marks into those ranges. Only DOCX has the rich-run writer.
         return if source_docx {
-            replace_rich_text_preserving_presentation(original, replacement)
+            let mut block = replace_rich_text_preserving_presentation(original, replacement)?;
+            if let Some(updated) = &mut block {
+                update_docx_alignment(updated, replacement.alignment)?;
+            }
+            Ok(block)
         } else {
             Ok(None)
         };
@@ -1760,7 +1786,41 @@ fn replace_text_preserving_presentation(
             offset = next;
         }
     }
+    if source_docx {
+        update_docx_alignment(&mut updated, replacement.alignment)?;
+    }
     Ok(Some(updated))
+}
+
+fn update_docx_alignment(
+    block: &mut Block,
+    alignment: Option<EditorAlignment>,
+) -> Result<(), HcdError> {
+    if alignment == block.content.alignment {
+        return Ok(());
+    }
+    let mut reader = Reader::from_str(&block.html);
+    let Event::Start(start) = reader
+        .read_event()
+        .map_err(|error| HcdError::InvalidBundle(format!("invalid Word paragraph: {error}")))?
+    else {
+        return Err(HcdError::InvalidBundle(
+            "Word paragraph has no start tag".into(),
+        ));
+    };
+    let style = attribute(&start, &reader, "style")?.unwrap_or_default();
+    let mut style = style
+        .split(';')
+        .filter(|value| !value.trim_start().starts_with("text-align:"))
+        .collect::<Vec<_>>()
+        .join(";");
+    if let Some(alignment) = alignment {
+        style.push_str(&format!(";text-align:{}", alignment.css()));
+    }
+    let end = reader.buffer_position() as usize - 1;
+    crate::patch::set_attribute_in_range(&mut block.html, 0, end, "style", &style)?;
+    block.content.alignment = alignment;
+    Ok(())
 }
 
 fn replace_rich_text_preserving_presentation(
@@ -1775,18 +1835,23 @@ fn replace_rich_text_preserving_presentation(
     };
     let mut updated = original.clone();
     updated.content.inlines.clear();
+    let source_marks = extract_marks(&original.html)?;
     for (id, inlines) in anchors {
         let Some(entry) = updated.entries.iter_mut().find(|entry| entry.node_id == id) else {
             return Ok(None);
         };
         let text: String = inlines.iter().map(|inline| inline.text.as_str()).collect();
         let hash = hash_bytes(text.as_bytes());
+        let mark = source_marks.get(&id);
         let runs: Vec<_> = inlines
             .iter()
-            .map(|inline| crate::DocxInlineRun {
-                text: inline.text.clone(),
-                bold: inline.bold,
-                italic: inline.italic,
+            .map(|inline| {
+                let mut run = crate::DocxInlineRun::from(inline);
+                run.inherit_unchanged_emphasis(
+                    mark.is_some_and(|value| value.0),
+                    mark.is_some_and(|value| value.1),
+                );
+                run
             })
             .collect();
         crate::patch::replace_node_content(
@@ -1919,6 +1984,7 @@ fn render_new_block(
     block_id: String,
     content: EditorBlockContent,
     first_node_id: Option<String>,
+    layout: Option<&Block>,
 ) -> Result<Block, HcdError> {
     let part = match manifest.source.format.as_str() {
         "docx" => "word/document.xml",
@@ -1950,12 +2016,46 @@ fn render_new_block(
     if let Some(wrapper) = wrapper {
         html.push_str(&format!("<{wrapper} class=\"hcd-editor-list\">"));
     }
-    let alignment = content
+    let mut style = content
         .alignment
-        .map(|value| format!(" style=\"text-align:{}\"", value.css()))
+        .map(|value| format!("text-align:{};", value.css()))
         .unwrap_or_default();
+    let mut section = String::new();
+    if part == "word/document.xml" {
+        if let Some(layout) = layout {
+            let mut reader = Reader::from_str(&layout.html);
+            if let Event::Start(start) = reader.read_event().map_err(|error| {
+                HcdError::InvalidBundle(format!("invalid Word section source: {error}"))
+            })? {
+                if let Some(value) = attribute(&start, &reader, "data-hcd-section")? {
+                    section = format!(r#" data-hcd-section="{}""#, escape_html(&value));
+                }
+                if first_node_id.is_some() {
+                    let original = attribute(&start, &reader, "style")?.unwrap_or_default();
+                    for (property, value) in css_declarations(&original) {
+                        if matches!(
+                            property,
+                            "break-before"
+                                | "break-after"
+                                | "direction"
+                                | "margin-left"
+                                | "margin-right"
+                                | "text-indent"
+                        ) {
+                            style.push_str(&format!("{property}:{value};"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let style = if style.is_empty() {
+        String::new()
+    } else {
+        format!(r#" style="{}""#, escape_html(&style))
+    };
     html.push_str(&format!(
-        "<{tag} class=\"hcd-editor-block\" data-hcd-id=\"{}\"{alignment}>",
+        "<{tag} class=\"hcd-editor-block\" data-hcd-id=\"{}\"{section}{style}>",
         escape_html(&block_id)
     ));
     let mut entries = Vec::new();

@@ -4435,7 +4435,7 @@ fn element_start_tag_range(html: &str, node_id: &str) -> Result<(usize, usize), 
     Ok((start, end))
 }
 
-fn set_attribute_in_range(
+pub(crate) fn set_attribute_in_range(
     html: &mut String,
     tag_start: usize,
     tag_end: usize,

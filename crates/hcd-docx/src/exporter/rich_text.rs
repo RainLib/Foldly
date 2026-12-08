@@ -142,12 +142,8 @@ fn flush<W: Write>(
                 seen.insert(*ordinal);
                 if let Some(runs) = &update.runs {
                     for run in runs {
-                        let props = marked_properties(
-                            &original_properties,
-                            run.bold,
-                            run.italic,
-                            update.font.as_ref(),
-                        )?;
+                        let props =
+                            marked_properties(&original_properties, run, update.font.as_ref())?;
                         write_run(
                             writer,
                             &events[0],
@@ -243,45 +239,118 @@ fn font_properties(
 
 fn marked_properties(
     original: &[Event<'static>],
-    bold: bool,
-    italic: bool,
+    run: &hcd_core::DocxInlineRun,
     font: Option<&HtmlFontNode>,
 ) -> Result<Vec<Event<'static>>, HcdError> {
-    let props = font_properties(original, font)?;
+    let inline_face = run.format.font.as_ref().map(|name| HtmlFontNode {
+        latin: Some(name.clone()),
+        east_asia: Some(name.clone()),
+        bidi: Some(name.clone()),
+    });
+    let props = font_properties(original, inline_face.as_ref().or(font))?;
     let opening = match props.first() {
         Some(Event::Start(start) | Event::Empty(start)) => start.clone(),
         _ => BytesStart::new("w:rPr"),
     };
     let mut output = vec![Event::Start(opening)];
     let mut remainder = Vec::new();
+    let size = run.format.size_half_points.map(|value| value.to_string());
+    let mut replacements = BTreeMap::new();
+    if let Some(bold) = run.bold {
+        let value = if bold { "1" } else { "0" };
+        replacements.extend([("w:b", value), ("w:bCs", value)]);
+    }
+    if let Some(italic) = run.italic {
+        let value = if italic { "1" } else { "0" };
+        replacements.extend([("w:i", value), ("w:iCs", value)]);
+    }
+    if let Some(color) = &run.format.color {
+        replacements.insert("w:color", color.as_str());
+    }
+    if let Some(size) = size.as_deref() {
+        replacements.extend([("w:sz", size), ("w:szCs", size)]);
+    }
+    if run.format.underline {
+        replacements.insert("w:u", "single");
+    }
+    let mut replaced = BTreeSet::new();
     if matches!(props.first(), Some(Event::Start(_))) {
         for range in children(&props)? {
             let child = &props[range];
-            if matches!(&child[0], Event::Start(start) | Event::Empty(start) if matches!(start.name().as_ref(), b"w:b" | b"w:bCs" | b"w:i" | b"w:iCs"))
-            {
-                continue;
-            }
-            if matches!(&child[0], Event::Start(start) | Event::Empty(start) if matches!(start.name().as_ref(), b"w:rStyle" | b"w:rFonts"))
-            {
+            let name = match &child[0] {
+                Event::Start(start) | Event::Empty(start) => start.name().into_inner(),
+                _ => b"",
+            };
+            if matches!(name, b"w:rStyle" | b"w:rFonts") {
                 output.extend_from_slice(child);
+            } else if let Some((name, value)) = std::str::from_utf8(name)
+                .ok()
+                .and_then(|name| replacements.get_key_value(name))
+            {
+                if replaced.insert(*name) {
+                    remainder.push(value_property(name, value));
+                }
             } else {
                 remainder.extend_from_slice(child);
             }
         }
     }
-    for (name, value) in [
-        ("w:b", bold),
-        ("w:bCs", bold),
-        ("w:i", italic),
-        ("w:iCs", italic),
-    ] {
-        let mut start = BytesStart::new(name);
-        start.push_attribute(("w:val", if value { "1" } else { "0" }));
-        output.push(Event::Empty(start));
+    for (name, value) in replacements {
+        if !replaced.contains(name) {
+            output.push(value_property(name, value));
+        }
     }
     output.extend(remainder);
     output.push(Event::End(BytesEnd::new("w:rPr")));
     Ok(output)
+}
+
+fn value_property(name: &'static str, value: &str) -> Event<'static> {
+    let mut start = BytesStart::new(name);
+    start.push_attribute(("w:val", value));
+    Event::Empty(start)
+}
+
+pub(super) fn block_runs(
+    block: &hcd_core::EditorBlockView,
+    template: &str,
+    heading_size: Option<u16>,
+) -> Result<String, HcdError> {
+    let mut properties = Vec::new();
+    let mut reader = Reader::from_str(template);
+    loop {
+        match reader
+            .read_event()
+            .map_err(|error| HcdError::InvalidBundle(error.to_string()))?
+        {
+            Event::Eof => break,
+            event => properties.push(event.into_owned()),
+        }
+    }
+    let font = block.content.font.as_ref().map(|font| HtmlFontNode {
+        latin: font.latin.clone(),
+        east_asia: font.east_asia.clone(),
+        bidi: font.bidi.clone(),
+    });
+    let mut writer = Writer::new(Vec::new());
+    let opening = Event::Start(BytesStart::new("w:r"));
+    for inline in &block.content.inlines {
+        let mut run = hcd_core::DocxInlineRun::from(inline);
+        if let Some(size) = heading_size {
+            run.bold = Some(true);
+            run.format.size_half_points.get_or_insert(size);
+        }
+        let props = marked_properties(&properties, &run, font.as_ref())?;
+        write_run(
+            &mut writer,
+            &opening,
+            props,
+            text_events(&BytesStart::new("w:t"), &run.text),
+            &mut true,
+        )?;
+    }
+    String::from_utf8(writer.into_inner())
+        .map_err(|error| HcdError::InvalidBundle(error.to_string()))
 }
 
 #[cfg(test)]
@@ -303,13 +372,15 @@ mod tests {
                     runs: Some(vec![
                         hcd_core::DocxInlineRun {
                             text: "标题".into(),
-                            bold: true,
-                            italic: false,
+                            bold: Some(true),
+                            italic: Some(false),
+                            format: Default::default(),
                         },
                         hcd_core::DocxInlineRun {
                             text: " 普通😀".into(),
-                            bold: false,
-                            italic: false,
+                            bold: Some(false),
+                            italic: Some(false),
+                            format: Default::default(),
                         },
                     ]),
                 },

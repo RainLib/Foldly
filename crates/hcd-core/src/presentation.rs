@@ -316,6 +316,12 @@ pub fn render_standalone_html_with_transform(
             options.max_output_bytes,
             DOCX_VIRTUAL_PAGE_CSS.as_bytes(),
         )?;
+        write_bounded(
+            output,
+            &mut written,
+            options.max_output_bytes,
+            crate::docx_editor_heading_css().as_bytes(),
+        )?;
     }
     write_bounded(output, &mut written, options.max_output_bytes, b"</style>")?;
     if let Some(theme) = options.theme_stylesheet.as_deref() {

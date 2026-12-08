@@ -2849,9 +2849,12 @@ async fn styles(
     let head = bundle.manifest().map_err(internal)?;
     let (manifest, _) = manifest_at_revision(&bundle, &head, query.revision).map_err(bad)?;
     let path = bundle.resolve_href(&manifest.styles_href).map_err(bad)?;
-    let bytes = tokio::fs::read(path).await.map_err(internal)?;
+    let mut bytes = tokio::fs::read(path).await.map_err(internal)?;
     if bytes.len() > 1024 * 1024 {
         return Err(bad("stylesheet exceeds 1 MiB"));
+    }
+    if manifest.source.format == "docx" {
+        bytes.extend_from_slice(hcd_core::docx_editor_heading_css().as_bytes());
     }
     Ok((
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
