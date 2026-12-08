@@ -8,7 +8,12 @@ import { FixedPreviewFrame } from './FixedPreviewFrame.tsx'
 import { prepareWordPreview } from './prepareWordPreview.ts'
 import { applyWordInlineRuns } from './wordInlineRuns.ts'
 
-const sameMarks = (a: Inline, b: Inline) => !!a.bold === !!b.bold && !!a.italic === !!b.italic && (a.link || null) === (b.link || null)
+const sameMarks = (a: Inline, b: Inline) =>
+  !!a.bold === !!b.bold && !!a.italic === !!b.italic && (a.link || null) === (b.link || null)
+  && a.format?.font === b.format?.font && a.format?.sizeHalfPoints === b.format?.sizeHalfPoints
+  && a.format?.color === b.format?.color && !!a.format?.underline === !!b.format?.underline
+
+const groupText = (group: Inline[]) => group.map(run => run.text).join('')
 function groups(inlines: Inline[]): Inline[][] {
   const result: Inline[][] = []
   for (const inline of inlines.filter(value => value.text)) {
@@ -23,13 +28,15 @@ function groups(inlines: Inline[]): Inline[][] {
  * local draft, just as the server does at checkpoint. This never writes a patch. */
 function draftText(node: Element, original: Block, inlines: Inline[]): boolean {
   const before = groups(original.content.inlines), after = groups(inlines)
-  if (node.querySelector('[data-hcd-docx-inline]') || before.length !== after.length || before.some((group, index) => !sameMarks(group[0], after[index][0]))) {
+  const sameGroups = before.length === after.length && before.every((group, index) => sameMarks(group[0], after[index][0]))
+  if (sameGroups && before.every((group, index) => groupText(group) === groupText(after[index]))) return true
+  if (node.querySelector('[data-hcd-docx-inline]') || !sameGroups) {
     return applyWordInlineRuns(node, original.content.inlines, inlines)
   }
   for (let index = 0; index < before.length; index++) {
     const old = before[index], next = after[index]
     if (!sameMarks(old[0], next[0])) return false
-    const a = [...old.map(run => run.text).join('')], b = [...next.map(run => run.text).join('')]
+    const a = [...groupText(old)], b = [...groupText(next)]
     let prefix = 0, suffix = 0
     while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++
     while (suffix < a.length - prefix && suffix < b.length - prefix && a.at(-1 - suffix) === b.at(-1 - suffix)) suffix++
@@ -59,12 +66,16 @@ function overlayDraft(document: Document, projection: Projection, editor: Editor
     const raw = original?.readOnlyHtml || original?.presentationHtml
     const holder = document.createElement('div'); if (raw) holder.innerHTML = raw
     const canonical = holder.firstElementChild
-    let node: Element | null = canonical
+    let node = canonical as HTMLElement | null
     if (original && !original.readOnly && canonical) {
       const sameShape = snapshot.content.kind === original.content.kind && snapshot.content.level === original.content.level && (['latin', 'eastAsia', 'bidi'] as const).every(slot => (snapshot.content.font?.[slot] || null) === (original.content.font?.[slot] || null))
-      if (!sameShape || !draftText(canonical, original, snapshot.content.inlines)) node = liveNodes[index]?.cloneNode(true) as Element || null
-    } else if (!original) node = liveNodes[index]?.cloneNode(true) as Element || null
+      if (!sameShape || !draftText(canonical, original, snapshot.content.inlines)) node = liveNodes[index]?.cloneNode(true) as HTMLElement || null
+    } else if (!original) node = liveNodes[index]?.cloneNode(true) as HTMLElement || null
     if (!node) throw new Error('无法呈现本地段落，请返回编辑重试')
+    if (node !== canonical && snapshot.content.kind === 'heading') node.classList.add('hcd-editor-block')
+    if (!original?.readOnly && snapshot.content.alignment !== original?.content.alignment) {
+      node.style.textAlign = snapshot.content.alignment || ''
+    }
     for (const decoration of node.querySelectorAll('.ProseMirror-widget,.collaboration-carets__caret,.collaboration-cursor__caret')) decoration.remove()
     const sourceSection = canonical?.getAttribute('data-hcd-section') || canonical?.querySelector('[data-hcd-section]')?.getAttribute('data-hcd-section') || previousSection
     node.setAttribute('data-hcd-section', sourceSection); previousSection = sourceSection

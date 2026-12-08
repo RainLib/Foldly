@@ -54,6 +54,11 @@ export function applyWordInlineRuns(node: Element, original: Inline[], replaceme
       element.dataset.hcdDocxInline = `${Number(!!inline.bold)}${Number(!!inline.italic)}`
       element.style.fontWeight = inline.bold ? 'bold' : 'normal'
       element.style.fontStyle = inline.italic ? 'italic' : 'normal'
+      const format = inline.format
+      if (format?.font) element.style.fontFamily = `'${format.font}'`
+      if (format?.sizeHalfPoints) element.style.fontSize = `${format.sizeHalfPoints / 2}pt`
+      if (format?.color) element.style.color = `#${format.color}`
+      if (format?.underline) element.style.textDecoration = 'underline'
       element.textContent = inline.text
       return element
     }))
