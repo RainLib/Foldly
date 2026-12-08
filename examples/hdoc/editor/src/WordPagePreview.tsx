@@ -8,6 +8,8 @@ import { FixedPreviewFrame } from './FixedPreviewFrame.tsx'
 import { prepareWordPreview } from './prepareWordPreview.ts'
 import { applyWordInlineRuns } from './wordInlineRuns.ts'
 import { WorkbenchSkeleton } from './WorkbenchSkeleton.tsx'
+import layoutSource from '../../../../crates/hcd-core/src/docx_layout.js?raw'
+import paginationSource from '../../../../crates/hcd-core/src/docx_pagination.js?raw'
 
 const sameMarks = (a: Inline, b: Inline) =>
   !!a.bold === !!b.bold && !!a.italic === !!b.italic && (a.link || null) === (b.link || null)
@@ -133,6 +135,8 @@ export function WordPagePreview({ session, revision, editor }: { session: Sessio
         const scripts = [...document.querySelectorAll('script')]
         const runtime = scripts.find(script => script.id === 'hcd-docx-virtual-pages')
         if (!runtime || scripts.length !== 1) throw new Error('分页预览脚本无效')
+        // Use the paginator shipped with this editor, including on older servers.
+        runtime.textContent = layoutSource + '\n' + paginationSource
         overlayDraft(document, projection, editor)
         const nonce = crypto.randomUUID().replaceAll('-', '')
         runtime.setAttribute('nonce', nonce)

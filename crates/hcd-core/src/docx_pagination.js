@@ -10,6 +10,7 @@
   };
   const pages = [], templates = new Map();
   let page, content, layout, section, count = 0, sectionPage = 0, displayNumber = 0;
+  let pictureExclusions = [];
 
   function geometry(node) {
     const style = css(node), base = css(body);
@@ -110,7 +111,7 @@
     content = doc.createElement('div');
     content.className = 'hcd-virtual-page-content';
     content.style.height = `${Math.max(1, layout.height - layout.top - layout.bottom)}px`;
-    page.append(content); body.append(page); pages.push(page); count = 0;
+    page.append(content); body.append(page); pages.push(page); count = 0; pictureExclusions = [];
     running('header', layout.header); running('footer', layout.footer);
     // Linked portrait footers can extend above a landscape section's smaller
     // bottom margin. Reserve their measured height before splitting the body,
@@ -123,7 +124,10 @@
   }
 
   const fits = () => content.scrollHeight <= length(content.style.height) + 1;
-  const add = node => { content.append(node); count++; };
+  const add = node => {
+    content.append(node); count++;
+    pictureExclusions.push(...layoutWordPagePictures(node, pictureExclusions));
+  };
 
   // Clone a range rather than flattening it, so inline sizes, links and colors
   // survive line splitting. Offsets are UTF-16 with surrogate pairs kept intact.
@@ -143,6 +147,7 @@
 
   function splitParagraph(node) {
     if (!node.matches('p,h1,h2,h3,h4,h5,h6,li') || node.querySelector('img,table,svg')) return null;
+    restoreWordPictureFlow(node);
     const text = node.textContent;
     if (text.length < 2) return null;
     const original = node.cloneNode(true), originalBottom = node.style.marginBottom;
@@ -152,6 +157,7 @@
       if (/[\uD800-\uDBFF]/.test(text[middle - 1]) && /[\uDC00-\uDFFF]/.test(text[middle])) middle--;
       if (middle <= low) break;
       node.replaceChildren(textRange(original, middle, false)); node.style.marginBottom = '0px';
+      layoutWordPagePictures(node, pictureExclusions);
       if (fits()) low = middle; else high = middle - 1;
     }
     if (low < 1) { node.replaceChildren(...original.childNodes); node.style.marginBottom = originalBottom; return null; }
@@ -166,6 +172,7 @@
     tail.append(textRange(original, cut, true));
     node.replaceChildren(textRange(original, cut, false));
     node.style.marginBottom = '0px';
+    layoutWordPagePictures(node, pictureExclusions);
     tail.style.marginTop = '0px'; tail.style.textIndent = '0px';
     tail.style.breakBefore = 'auto'; tail.dataset.hcdContinuation = 'true';
     return tail;
@@ -232,7 +239,7 @@
 
   function paginate() {
     if (body.classList.contains('hcd-docx-paginated')) return;
-    applyWordGrid(body);
+    applyWordGrid(body, false);
     const chunks = [...body.querySelectorAll(':scope > section.hcd-chunk')];
     if (!chunks.length) return;
     const blocks = [];
@@ -256,7 +263,7 @@
           const before = ['page','always','left','right'].includes(style.breakBefore);
           const after = ['page','always','left','right'].includes(style.breakAfter);
           const keep = ['avoid','avoid-page'].includes(style.breakInside);
-          for (const token of splitBreaks(node)) blocks.push({...token, layout:blockLayout, section:sid, before:before && !blocks.at(-1)?.after, keep, after:token.after || after});
+          for (const token of splitBreaks(node)) blocks.push({...token, layout:blockLayout, section:sid, before:before && !blocks.at(-1)?.after, beforeSpacing:length(style.marginTop), keep, after:token.after || after});
         }
       }
     }
@@ -269,6 +276,14 @@
       if (!page) newPage(block.layout, block.section, true);
       else if (force || block.before || geometryChanged || (sectionChanged && block.layout.break !== 'continuous')) {
         if (count) {
+          // Word resolves neighboring paragraph spacing before applying
+          // page-break-before. The after spacing stays on the old page.
+          if (block.before && !force && !geometryChanged && !sectionChanged && block.node.matches('p,.hcd-paragraph')) {
+            const previous = content.lastElementChild;
+            if (previous?.matches('p,.hcd-paragraph')) {
+              block.node.style.marginTop = `${Math.max(0, block.beforeSpacing - length(css(previous).marginBottom))}px`;
+            }
+          }
           if (sectionChanged && ['oddPage','evenPage'].includes(block.layout.break)) {
             const wanted = block.layout.break === 'oddPage' ? 1 : 0;
             if ((pages.length + 1) % 2 !== wanted) { newPage(); page.dataset.hcdBlankPage = 'true'; }

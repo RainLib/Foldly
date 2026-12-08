@@ -3,7 +3,7 @@ import { api, type Session } from './api.ts'
 import { createSemanticResources, type SemanticResources } from './semanticResources.ts'
 import { localizeSource } from './sourceLocale.tsx'
 import type { EditorLocale } from './i18n.tsx'
-import { applyWordGrid } from '../../../../crates/hcd-core/src/docx_layout.js'
+import { applyWordGrid, restoreWordPictureFlow } from '../../../../crates/hcd-core/src/docx_layout.js'
 import { inlineTableEditing } from './inlineTableEditing.ts'
 import { tableStructureControls } from './tableStructureControls.ts'
 import { patchPreviewDom } from './patchPreviewDom.ts'
@@ -70,6 +70,7 @@ export function opaquePreviewExtension(session: Session, locale: EditorLocale = 
             const doc = frame.contentDocument!, content = doc.querySelector<HTMLElement>('.hcd-opaque-content')!
             table?.destroy(); controls?.destroy(); table = undefined; controls = undefined
             const desired = doc.createElement('section'); desired.className = content.className; desired.innerHTML = html
+            restoreWordPictureFlow(content)
             patchPreviewDom(content, desired)
             const sheet = doc.querySelector('#canonical-styles')!
             if (sheet.textContent !== styles) sheet.textContent = styles
@@ -131,7 +132,13 @@ export function opaquePreviewExtension(session: Session, locale: EditorLocale = 
           if (!content || disposed) return
           const box = content.getBoundingClientRect()
           const overlays = [...content.querySelectorAll('img:is([data-hcd-effective-wrap="behind"],[data-hcd-effective-wrap="inFront"],[data-hcd-picture-positioned])')]
+          const behind = overlays.length > 0 && overlays.every(image => (image as HTMLElement).dataset.hcdEffectiveWrap === 'behind')
+          if (behind) dom.dataset.hcdPictureLayer = 'behind'
+          else delete dom.dataset.hcdPictureLayer
+          const inFlow = `${Math.max(1, Math.ceil(box.height))}px`
           const height = `${Math.max(1, Math.ceil(Math.max(box.height, ...overlays.map(image => image.getBoundingClientRect().bottom - box.top))))}px`
+          const hostHeight = behind ? inFlow : ''
+          if (dom.style.height !== hostHeight) dom.style.height = hostHeight
           if (frame.style.height !== height) frame.style.height = height
         }
         frame.onload = () => {

@@ -23,7 +23,11 @@
 
 .word-picture-live-paragraph {
   position: relative;
-  isolation: isolate;
+}
+.hcd-editor-body:has([data-hcd-picture-layer="behind"], .word-picture-live) { isolation: isolate }
+.hcd-editor-body:has(> [data-hcd-picture-layer="behind"]) > :not([data-hcd-picture-layer="behind"]) {
+  position: relative;
+  z-index: 1;
 }
 .hcd-surface .canvas-viewport:has([data-word-picture-moving]) { overflow-anchor: none }
 

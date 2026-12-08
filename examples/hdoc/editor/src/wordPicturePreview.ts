@@ -1,7 +1,7 @@
 import { Extension, type Editor } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
-import { layoutAnchoredWordPicture } from '../../../../crates/hcd-core/src/docx_layout.js'
+import { applyWordGrid, layoutAnchoredWordPicture, restoreWordPictureFlow } from '../../../../crates/hcd-core/src/docx_layout.js'
 import type { WordPictureLayout } from './wordPictureLayout.ts'
 
 const pictureWidget = new PluginKey<DecorationSet>('wordPicturePreview')
@@ -25,7 +25,8 @@ export const wordPicturePreview = Extension.create({
  * sending intermediate positions to the collaboration room. */
 export function createWordPicturePreview(editor: Editor, source: HTMLImageElement) {
   const view = editor.view
-  const sourceSpace = source.closest('p')?.querySelector<HTMLElement>(
+  const sourceParagraph = source.closest('p')
+  const sourceSpace = sourceParagraph?.querySelector<HTMLElement>(
     `[data-hcd-word-wrap-space="${CSS.escape(source.dataset.hcdId || '')}"]`,
   )
   const spaceDisplay = sourceSpace?.style.display ?? ''
@@ -39,12 +40,14 @@ export function createWordPicturePreview(editor: Editor, source: HTMLImageElemen
     if (inEditor && !editor.isDestroyed) {
       view.dispatch(view.state.tr.setMeta(pictureWidget, DecorationSet.empty).setMeta('addToHistory', false))
     } else {
+      restoreWordPictureFlow(paragraph)
       widget.remove()
       paragraph.ownerDocument.dispatchEvent(new Event('hcd-word-picture-layout'))
     }
   }
 
   source.dataset.hcdPictureDragging = 'true'
+  if (sourceParagraph) restoreWordPictureFlow(sourceParagraph)
   if (sourceSpace) sourceSpace.style.display = 'none'
 
   return {
@@ -102,6 +105,7 @@ export function createWordPicturePreview(editor: Editor, source: HTMLImageElemen
       clearPosition()
       if (sourceSpace?.style.display === 'none') sourceSpace.style.display = spaceDisplay
       delete source.dataset.hcdPictureDragging
+      if (sourceParagraph?.isConnected) applyWordGrid(sourceParagraph)
       source.ownerDocument.dispatchEvent(new Event('hcd-word-picture-layout'))
     },
   }

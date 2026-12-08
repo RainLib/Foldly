@@ -1,8 +1,8 @@
 // Shared by the standalone paginator and the reference editor's isolated
 // typography measurement. The document grid is source layout, never a revision.
-export function applyWordGrid(root) {
+export function applyWordGrid(root, layoutPictures = true) {
   const doc = root.ownerDocument || root, view = doc.defaultView;
-  applyWordPictures(root);
+  if (layoutPictures) restoreWordPictureFlow(root);
   const pixels = value => Number.parseFloat(value) * (value.trim().endsWith('pt') ? 4 / 3 : 1);
   const canvas = doc.createElement('canvas').getContext('2d');
   const fontOf = style => `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
@@ -94,6 +94,7 @@ export function applyWordGrid(root) {
       row.style.height = style.minHeight;
     }
   }
+  if (layoutPictures) applyWordPictures(root);
 }
 
 function wordLineMultiple(paragraph, style, rule) {
@@ -126,12 +127,27 @@ const picturePixels = value => {
   return Number.isFinite(emu) ? Math.max(-25_400_000, Math.min(25_400_000, emu)) / 9525 : 0;
 };
 
-function applyWordPictures(root) {
+const pictureSelector = 'img[data-hcd-source-part="word/document.xml"][data-hcd-drawing-id]';
+const wordPictureSpaces = new WeakMap();
+const wordTextFlows = new WeakMap();
+
+export function restoreWordPictureFlow(root) {
+  const restore = flow => {
+    const original = wordTextFlows.get(flow);
+    if (original) flow.replaceWith(...original);
+  };
+  if (root.matches?.('[data-hcd-word-picture-flow]')) restore(root);
+  else for (const flow of root.querySelectorAll('[data-hcd-word-picture-flow]')) restore(flow);
+}
+
+function applyWordPictures(root, exclusions = [], paginated = false) {
   const px = picturePixels;
-  root.querySelectorAll('[data-hcd-word-wrap-space]').forEach(space => {
+  const pageParagraph = paginated && root.matches('p,.hcd-paragraph');
+  for (const space of root.querySelectorAll('[data-hcd-word-wrap-space]')) {
     if (!space.closest('.word-picture-live') && space.style.display !== 'none') space.remove();
-  });
-  for (const image of root.querySelectorAll('img[data-hcd-source-part="word/document.xml"][data-hcd-drawing-id]')) {
+  }
+  const positioned = [];
+  for (const image of root.querySelectorAll(pictureSelector)) {
     const data = image.dataset;
     if (data.hcdPictureDragging) continue;
     let layout;
@@ -147,15 +163,18 @@ function applyWordPictures(root) {
       : null;
     const mode = layout?.wrap || nativeMode;
     delete data.hcdPicturePositioned;
-    if (!mode || !layout && ['inline', 'tight', 'through'].includes(mode)) continue;
+    if (!mode || !layout && mode === 'inline') continue;
     const style = image.style;
     for (const property of ['display', 'float', 'clear', 'position', 'left', 'right', 'top', 'z-index',
       'transform', 'margin-left', 'margin-right', 'margin-top', 'margin-bottom']) {
       style.removeProperty(property);
     }
     image.dataset.hcdEffectiveWrap = mode;
-    if (layout?.anchor) {
-      layoutAnchoredWordPicture(paragraph, image, layout);
+    const columnAnchor = data.hcdPositionVRelativeFrom === 'paragraph'
+      && ['column', 'margin'].includes(data.hcdPositionHRelativeFrom);
+    if (layout?.anchor || columnAnchor) {
+      const anchor = layoutAnchoredWordPicture(paragraph, image, { ...layout, wrap: mode }, paragraph, pageParagraph);
+      if (anchor) positioned.push(anchor);
       continue;
     }
     if (mode === 'inline') {
@@ -171,7 +190,6 @@ function applyWordPictures(root) {
     const distance = edge => px(layout?.textDistanceEmu ?? data[`hcdDistance${edge}Emu`]);
     if (mode === 'behind' || mode === 'inFront') {
       paragraph.style.position = 'relative';
-      paragraph.style.isolation = 'isolate';
       style.position = 'absolute';
       style.top = `${y}px`;
       style.zIndex = mode === 'behind' ? '-1' : '1';
@@ -198,15 +216,26 @@ function applyWordPictures(root) {
       style.marginRight = `${distance('Right')}px`;
     }
   }
+  if (pageParagraph) {
+    const regions = [...exclusions, ...positioned];
+    const handled = flowWordPictureText(root, regions);
+    if (!handled) for (const anchor of positioned) addPictureSpacer(anchor);
+    return positioned;
+  }
+  return [];
 }
 
-const wordPictureSpaces = new WeakMap();
+// Lay out body paragraphs after they enter their actual page. Earlier anchors
+// on that page still wrap text in subsequent paragraphs.
+export function layoutWordPagePictures(block, exclusions) {
+  restoreWordPictureFlow(block);
+  return applyWordPictures(block, exclusions, true);
+}
 
 /** Lay out one anchored picture. A transient widget can own the spacer while
  * using the actual paragraph for the positioning reference. */
-export function layoutAnchoredWordPicture(paragraph, image, layout, container = paragraph) {
+export function layoutAnchoredWordPicture(paragraph, image, layout, container = paragraph, deferText = false) {
   const style = image.style;
-  let space = wordPictureSpaces.get(image);
   const mode = layout.wrap;
   if (mode === 'inline') {
     style.display = 'inline-block';
@@ -225,38 +254,162 @@ export function layoutAnchoredWordPicture(paragraph, image, layout, container = 
   const indent = parseFloat(paragraph.ownerDocument.defaultView.getComputedStyle(paragraph).marginLeft) || 0;
   const left = align === 'right' ? width - imageWidth : align === 'center' ? (width - imageWidth) / 2
     : (align === 'left' ? 0 : x) - indent;
-  if (container === paragraph) {
-    paragraph.style.position = 'relative';
-    paragraph.style.isolation = 'isolate';
-  }
+  if (container === paragraph) paragraph.style.position = 'relative';
   image.dataset.hcdPicturePositioned = 'true';
   style.display = 'block';
   style.position = 'absolute';
   style.left = `${left}px`;
   style.top = `${y}px`;
   style.zIndex = mode === 'behind' ? '-1' : '1';
-  const bottom = y + imageHeight + distance('Bottom');
-  if (mode === 'behind' || mode === 'inFront' || bottom <= 0) {
-    space?.remove();
+  const textDistances = ['Top', 'Right', 'Bottom', 'Left'].map(edge => Math.max(0, distance(edge)));
+  if (mode === 'tight' || mode === 'through') {
+    // Word applies these modes' top and bottom limits at the contour itself.
+    textDistances[0] = 0;
+    textDistances[2] = 0;
+  }
+  wordPictureSpaces.get(image)?.remove();
+  if (mode === 'behind' || mode === 'inFront' || y + imageHeight + textDistances[2] <= 0) {
     return;
   }
-  const reserveLeft = Math.max(0, Math.min(width, left + imageWidth + distance('Right')));
-  const reserveRight = Math.max(0, Math.min(width, width - left + distance('Left')));
+  const anchor = { paragraph, image, container, mode, side, left, y, width, imageWidth, imageHeight, distances: textDistances };
+  if (deferText) return anchor;
+  if (paragraph.closest('.hcd-opaque-content') && !paragraph.closest('table')) {
+    restoreWordPictureFlow(paragraph);
+    if (flowWordPictureText(paragraph, [anchor])) return;
+  }
+  addPictureSpacer(anchor);
+}
+
+function addPictureSpacer(anchor) {
+  const { paragraph, image, container, mode, side, left, y, width, imageWidth, imageHeight, distances } = anchor;
+  const [topDistance, rightDistance, bottomDistance, leftDistance] = distances;
+  const reserveLeft = Math.max(0, Math.min(width, left + imageWidth + rightDistance));
+  const reserveRight = Math.max(0, Math.min(width, width - left + leftDistance));
   const fullWidth = mode === 'topAndBottom';
-  // The floating spacer keeps the image at its actual anchor coordinate.
-  // One CSS line box can use one side of a float, so the longer available
-  // line is used when a native mode permits text on both sides.
   const floatRight = !fullWidth && (side === 'left' || side !== 'right' && reserveRight < reserveLeft);
+  let space = wordPictureSpaces.get(image);
   if (!space) {
     space = paragraph.ownerDocument.createElement('span');
-    space.dataset.hcdWordWrapSpace = data.hcdId || 'true';
+    space.dataset.hcdWordWrapSpace = image.dataset.hcdId || 'true';
     space.setAttribute('aria-hidden', 'true');
     wordPictureSpaces.set(image, space);
   }
   Object.assign(space.style, {
     display: 'block', float: floatRight ? 'right' : 'left', pointerEvents: 'none',
     width: `${fullWidth ? width : floatRight ? reserveRight : reserveLeft}px`,
-    height: `${bottom}px`, shapeOutside: `inset(${Math.max(0, y - distance('Top'))}px 0 0 0)`,
+    height: `${y + imageHeight + bottomDistance}px`, shapeOutside: `inset(${Math.max(0, y - topDistance)}px 0 0 0)`,
   });
   if (space.parentElement !== container) container.prepend(space);
+}
+
+function pictureTextSlots(width, lineTop, lineHeight, regions) {
+  let slots = [[0, width]];
+  for (const { left, right, top, bottom, mode, side } of regions) {
+    if (lineTop + lineHeight <= top || lineTop >= bottom) continue;
+    const leftOnly = side === 'left' || side === 'largest' && left >= width - right;
+    const rightOnly = side === 'right' || side === 'largest' && !leftOnly;
+    slots = slots.flatMap(([start, end]) => {
+      if (mode === 'topAndBottom') return [];
+      return [[start, Math.min(end, rightOnly ? 0 : left)],
+        [Math.max(start, leftOnly ? width : right), end]].filter(([a, b]) => b > a + 1);
+    });
+  }
+  return slots;
+}
+
+/** Word can place two fragments on one baseline. Use DOM ranges to measure
+ * the original styled runs and retain their markup in each rendered fragment. */
+function flowWordPictureText(paragraph, exclusions) {
+  if (!exclusions.length) return false;
+  const doc = paragraph.ownerDocument, css = doc.defaultView.getComputedStyle(paragraph);
+  const bounds = paragraph.getBoundingClientRect(), width = paragraph.clientWidth;
+  const lineHeight = parseFloat(css.lineHeight) || bounds.height || 0;
+  if (!width || !lineHeight || css.direction === 'rtl' || css.writingMode !== 'horizontal-tb') return false;
+  const scale = bounds.width / (paragraph.offsetWidth || width) || 1;
+  const regions = exclusions.map(({ image, distances, mode, side }) => {
+    const box = image.getBoundingClientRect(), [top, right, bottom, left] = distances;
+    return { top: (box.top - bounds.top) / scale - top, bottom: (box.bottom - bounds.top) / scale + bottom,
+      left: (box.left - bounds.left) / scale - left, right: (box.right - bounds.left) / scale + right, mode, side };
+  }).filter(region => region.bottom > 0 && region.top < bounds.height / scale);
+  if (!regions.length) return true;
+
+  const outOfFlow = 'img:is([data-hcd-picture-positioned],[data-hcd-picture-dragging]), [data-hcd-word-wrap-space], .word-picture-live';
+  const original = [...paragraph.childNodes].filter(node => !node.matches?.(outOfFlow)
+    && (node.textContent || !node.querySelector?.(outOfFlow)));
+  if (!original.length || original.some(node => node.matches?.('img,br,svg,table') ||
+    node.querySelector?.('img,br,svg,table,[data-hcd-tab]'))) return false;
+  const text = original.map(node => node.textContent).join('');
+  // Explicit lines, tabs and embedded objects keep their normal browser flow.
+  if (!text.trim() || /[\r\n\t]/.test(text)) return false;
+  const ruler = doc.createElement('span');
+  ruler.style.cssText = 'position:absolute;left:0;top:0;width:max-content;visibility:hidden;pointer-events:none;white-space:pre;text-indent:0';
+  ruler.append(...original.map(node => node.cloneNode(true))); paragraph.append(ruler);
+  const walker = doc.createTreeWalker(ruler, 4), nodes = [], range = doc.createRange();
+  let leaf, total = 0;
+  while ((leaf = walker.nextNode())) {
+    if (!leaf.length) continue;
+    nodes.push({ node: leaf, start: total });
+    total += leaf.length;
+  }
+  const placeBoundary = (offset, end) => {
+    let low = 0, high = nodes.length - 1;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (nodes[middle].start < offset || !end && nodes[middle].start === offset) low = middle;
+      else high = middle - 1;
+    }
+    const { node, start } = nodes[low];
+    if (end) range.setEnd(node, offset - start);
+    else range.setStart(node, offset - start);
+  };
+  const words = [...text.matchAll(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu)];
+  const wordEnd = word => words[word].index + words[word][0].length;
+  const prepare = (start, stop) => { range.selectNodeContents(ruler); placeBoundary(start, false); placeBoundary(stop, true); };
+  const flow = doc.createElement('span'); flow.dataset.hcdWordPictureFlow = 'true';
+  flow.style.cssText = 'display:block;white-space:pre;text-indent:0';
+  let word = 0, top = 0;
+  try {
+    for (let line = 0; word < words.length; line++) {
+      const row = doc.createElement('span');
+      row.style.cssText = `display:block;position:relative;height:${lineHeight}px`;
+      const slots = pictureTextSlots(width, top, lineHeight, regions);
+      if (!slots.length) {
+        const next = Math.min(...regions.map(region => region.bottom).filter(bottom => bottom > top));
+        row.style.height = `${next - top}px`;
+        top = next;
+        flow.append(row);
+        continue;
+      }
+      for (const [left, right] of slots) {
+        if (word === words.length) break;
+        const start = word ? words[word].index : 0;
+        const indent = line === 0 && left === 0 ? parseFloat(css.textIndent) || 0 : 0;
+        const available = right - left - indent;
+        let low = word - 1, high = words.length - 1;
+        while (low < high) {
+          const mid = Math.ceil((low + high) / 2);
+          prepare(start, wordEnd(mid));
+          if (range.getBoundingClientRect().width / scale <= available + 0.1) low = mid;
+          else high = mid - 1;
+        }
+        if (low < word && left <= 0 && right >= width) low = word;
+        if (low < word) continue;
+        prepare(start, words[low + 1]?.index ?? text.length);
+        let content = range.cloneContents();
+        for (let ancestor = range.commonAncestorContainer; ancestor !== ruler; ancestor = ancestor.parentNode) {
+          if (ancestor.nodeType !== 1) continue;
+          const wrapper = ancestor.cloneNode(false); wrapper.append(content); content = wrapper;
+        }
+        const fragment = doc.createElement('span');
+        fragment.style.cssText = `position:absolute;display:block;left:${left + indent}px;top:0;width:${available}px`;
+        fragment.append(content); row.append(fragment); word = low + 1;
+      }
+      flow.append(row);
+      top += lineHeight;
+    }
+  } finally { ruler.remove(); }
+  original[0].before(flow);
+  for (const node of original) node.remove();
+  wordTextFlows.set(flow, original);
+  return true;
 }
