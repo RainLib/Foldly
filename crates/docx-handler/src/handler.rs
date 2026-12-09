@@ -4,7 +4,7 @@ use oxml::OxmlPackage;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::add::add_element;
+use crate::add::{add_element, format_paragraph_ranges};
 use crate::dom_types::{WordDom, WordElementType, WordNode};
 use crate::mutations::{self, move_element, remove_element, set_properties, swap_elements};
 use crate::navigation::{navigate_to_element, navigate_to_element_mut, parse_path};
@@ -131,10 +131,11 @@ impl WordHandler {
             }
 
             let mut properties = item.properties.clone();
-            if is_bookmark_add_type(&item.element_type) {
+            let is_bookmark = is_bookmark_add_type(&item.element_type);
+            if is_bookmark {
                 match prepare_bookmark_batch_properties(
                     &properties,
-                    &mut bookmark_names,
+                    &bookmark_names,
                     &mut next_bookmark_id,
                 ) {
                     Ok(prepared) => properties = prepared,
@@ -154,6 +155,9 @@ impl WordHandler {
                 item.wrap.as_deref(),
             ) {
                 Ok(path) => {
+                    if is_bookmark {
+                        bookmark_names.insert(properties["name"].clone());
+                    }
                     has_mutations = true;
                     results.push(Ok(path));
                 }
@@ -215,12 +219,12 @@ fn is_bookmark_add_type(element_type: &str) -> bool {
 
 fn prepare_bookmark_batch_properties(
     properties: &HashMap<String, String>,
-    bookmark_names: &mut HashSet<String>,
+    bookmark_names: &HashSet<String>,
     next_bookmark_id: &mut i32,
 ) -> Result<HashMap<String, String>, HandlerError> {
     let name = properties.get("name").cloned().unwrap_or_default();
     crate::helpers::validate_bookmark_name(&name)?;
-    if !bookmark_names.insert(name.clone()) {
+    if bookmark_names.contains(&name) {
         return Err(HandlerError::InvalidArgument(format!(
             "bookmark name '{}' already exists; pick a unique name.",
             name
@@ -2846,36 +2850,50 @@ fn apply_docx_range_highlights(
         format_props.insert("highlight".to_string(), "yellow".to_string());
     }
 
-    let segments = resolve_docx_range_segments(dom, segments)?;
-
-    let mut emitted_replacement_groups = HashSet::new();
-    for seg in &segments {
-        let replacement_group = new_text.as_ref().map(|_| replacement_group_path(&seg.path));
-        let segment_text = new_text.as_deref().map(|text| {
-            if replacement_group
-                .as_ref()
-                .is_some_and(|group| !emitted_replacement_groups.insert(group.clone()))
-            {
-                ""
-            } else {
-                text
-            }
-        });
-        let target_node = navigate_to_element_mut(dom, &seg.path)?;
-        match target_node.element_type {
-            WordElementType::Paragraph => {
-                apply_docx_paragraph_range(target_node, seg, segment_text, &format_props)?;
-            }
-            WordElementType::Run => {
-                apply_docx_run_range(target_node, seg, segment_text, &format_props)?;
-            }
-            _ => {
-                return Err(HandlerError::InvalidArgument(format!(
-                    "Range path must point to a Paragraph or Run, found: {:?}",
-                    target_node.element_type
-                )));
+    if let Some(text) = new_text.as_deref() {
+        let segments = resolve_docx_range_segments(dom, segments)?;
+        let mut emitted_replacement_groups = HashSet::new();
+        for seg in &segments {
+            let segment_text =
+                if emitted_replacement_groups.insert(replacement_group_path(&seg.path)) {
+                    text
+                } else {
+                    ""
+                };
+            let target_node = navigate_to_element_mut(dom, &seg.path)?;
+            match target_node.element_type {
+                WordElementType::Paragraph => {
+                    apply_docx_paragraph_range(
+                        target_node,
+                        seg,
+                        Some(segment_text),
+                        &format_props,
+                    )?;
+                }
+                WordElementType::Run => {
+                    apply_docx_run_range(target_node, seg, Some(segment_text), &format_props)?;
+                }
+                _ => {
+                    return Err(HandlerError::InvalidArgument(format!(
+                        "Range path must point to a Paragraph or Run, found: {:?}",
+                        target_node.element_type
+                    )));
+                }
             }
         }
+    } else {
+        let resolved = segments
+            .iter()
+            .map(|seg| {
+                if let Some(span_index) = parse_body_p_index(&seg.path) {
+                    if navigate_to_element(dom, &seg.path).is_err() {
+                        return span_index_range_target(dom, seg, span_index);
+                    }
+                }
+                Ok(seg.clone())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        format_paragraph_ranges(dom, &resolved, &format_props)?;
     }
 
     for key in properties.keys() {
@@ -2981,6 +2999,15 @@ fn resolve_span_index_range_segment(
     seg: &PathRangeSegment,
     span_index: usize,
 ) -> Result<Vec<PathRangeSegment>, HandlerError> {
+    let mapped = span_index_range_target(dom, seg, span_index)?;
+    resolve_docx_range_segment(dom, &mapped)
+}
+
+fn span_index_range_target(
+    dom: &WordDom,
+    seg: &PathRangeSegment,
+    span_index: usize,
+) -> Result<PathRangeSegment, HandlerError> {
     if span_index == 0 {
         return Err(HandlerError::InvalidArgument(format!(
             "range path '{}' uses 0-based span index; expected 1-based",
@@ -2998,14 +3025,11 @@ fn resolve_span_index_range_segment(
     })?;
 
     match span.element_type.as_str() {
-        "run" | "paragraph" | "cell" => {
-            let mapped = PathRangeSegment {
-                path: span.path.clone(),
-                start: seg.start,
-                end: seg.end,
-            };
-            resolve_docx_range_segment(dom, &mapped)
-        }
+        "run" | "paragraph" | "cell" => Ok(PathRangeSegment {
+            path: span.path.clone(),
+            start: seg.start,
+            end: seg.end,
+        }),
         other => Err(HandlerError::InvalidArgument(format!(
             "span-index path '{}' points to non-editable {} span '{}'",
             seg.path, other, span.path
