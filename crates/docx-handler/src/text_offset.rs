@@ -1,4 +1,4 @@
-use crate::dom_types::{WordDom, WordElementType};
+use crate::dom_types::{WordDom, WordElementType, WordNode};
 use handler_common::{HandlerError, TextOffsetMap};
 use std::collections::HashMap;
 
@@ -173,31 +173,19 @@ fn collect_run_text_fragments(
     let mut type_counts: HashMap<String, usize> = HashMap::new();
 
     for child in &run.children {
-        match child.element_type {
-            WordElementType::Text => {
-                if let Some(t) = &child.text_content {
-                    pending.push_str(t);
-                }
+        if let Some(text) = child.inline_text() {
+            pending.push_str(text);
+        } else if child.element_type != WordElementType::RunProperties {
+            if !pending.is_empty() {
+                map.push_span_with_id(&pending, run_path, "run", owner_id.clone());
+                pending.clear();
             }
-            WordElementType::Tab => {
-                pending.push('\t');
-            }
-            WordElementType::Break => {
-                pending.push('\n');
-            }
-            WordElementType::RunProperties => {}
-            _ => {
-                if !pending.is_empty() {
-                    map.push_span_with_id(&pending, run_path, "run", owner_id.clone());
-                    pending.clear();
-                }
 
-                let name = child.element_type.to_path_name().to_string();
-                let idx = type_counts.entry(name.clone()).or_insert(0);
-                *idx += 1;
-                let child_path = format!("{}/{}[{}]", run_path, name, *idx);
-                collect_text_spans(child, &child_path, map, owner_id.clone());
-            }
+            let name = child.element_type.to_path_name().to_string();
+            let idx = type_counts.entry(name.clone()).or_insert(0);
+            *idx += 1;
+            let child_path = format!("{}/{}[{}]", run_path, name, *idx);
+            collect_text_spans(child, &child_path, map, owner_id.clone());
         }
     }
 
@@ -210,27 +198,28 @@ fn is_unknown_named(node: &crate::dom_types::WordNode, name: &str) -> bool {
     matches!(&node.element_type, WordElementType::Unknown(local) if local == name)
 }
 
-fn is_alternate_content(node: &crate::dom_types::WordNode) -> bool {
+pub(crate) fn is_alternate_content(node: &WordNode) -> bool {
     is_unknown_named(node, "AlternateContent")
 }
 
-fn collect_preferred_alternate_content(
-    node: &crate::dom_types::WordNode,
-    current_path: &str,
-    map: &mut TextOffsetMap,
-    owner_id: Option<String>,
-) {
-    let preferred = node
-        .children
+pub(crate) fn preferred_alternate_content_child(node: &WordNode) -> Option<usize> {
+    node.children
         .iter()
         .position(|child| is_unknown_named(child, "Choice"))
         .or_else(|| {
             node.children
                 .iter()
                 .position(|child| is_unknown_named(child, "Fallback"))
-        });
+        })
+}
 
-    if let Some(preferred_idx) = preferred {
+fn collect_preferred_alternate_content(
+    node: &WordNode,
+    current_path: &str,
+    map: &mut TextOffsetMap,
+    owner_id: Option<String>,
+) {
+    if let Some(preferred_idx) = preferred_alternate_content_child(node) {
         let child = &node.children[preferred_idx];
         let name = child.element_type.to_path_name();
         let same_type_position = node.children[..=preferred_idx]

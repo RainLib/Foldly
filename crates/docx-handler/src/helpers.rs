@@ -79,6 +79,48 @@ fn split_run_child(node: &WordNode, offset: usize) -> (Option<WordNode>, Option<
     (None, Some(node.clone()))
 }
 
+/// Split only the inline text of a run at a bookmark boundary. A drawing, field
+/// marker or other non-text child belongs entirely to one fragment.
+pub(crate) fn split_run_at_bookmark_boundary(
+    run: &WordNode,
+    offset: usize,
+    end_boundary: bool,
+) -> (Option<WordNode>, Option<WordNode>) {
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let mut cursor = 0;
+
+    for child in &run.children {
+        if child.element_type == WordElementType::RunProperties {
+            continue;
+        }
+        let len = child.inline_text().map_or(0, str::len);
+        // At the same character offset, leave a zero-width child before a
+        // start marker or after an end marker.
+        if cursor >= offset && (cursor > offset || len > 0 || end_boundary) {
+            right.push(child.clone());
+        } else if cursor + len <= offset {
+            left.push(child.clone());
+        } else {
+            let (left_text, right_text) = split_run_child(child, offset - cursor);
+            left.extend(left_text);
+            right.extend(right_text);
+        }
+        cursor += len;
+    }
+
+    let fragment = |mut children: Vec<WordNode>| {
+        if children.is_empty() {
+            return None;
+        }
+        if let Some(properties) = run.run_properties() {
+            children.insert(0, properties.clone());
+        }
+        Some(run.clone().with_children(children))
+    };
+    (fragment(left), fragment(right))
+}
+
 /// Build a new run carrying `text`, inheriting the source run's rPr (so the
 /// replacement keeps the original formatting unless overridden later).
 pub fn build_run_with_text(source_run: &WordNode, text: &str) -> WordNode {

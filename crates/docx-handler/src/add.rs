@@ -1,8 +1,14 @@
 use crate::dom_types::{WordDom, WordElementType, WordNode};
-use crate::helpers::{generate_bookmark_id, quote_attr_value_if_needed, validate_bookmark_name};
+use crate::helpers::{
+    generate_bookmark_id, quote_attr_value_if_needed, split_run_at_bookmark_boundary,
+    validate_bookmark_name,
+};
 use crate::navigation::{navigate_to_element, navigate_to_element_mut, parent_path, parse_path};
+use crate::text_offset::{is_alternate_content, preferred_alternate_content_child};
 use handler_common::{HandlerError, InsertPosition, PathRangeSegment};
+use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// Add a new element at the given parent path.
 /// Expanded element vocabulary matching C# WordHandler.Add:
@@ -265,10 +271,7 @@ fn resolve_range_to_paragraph(
     let node = navigate_to_element(dom, seg_path)?;
 
     if node.element_type == WordElementType::Paragraph {
-        // Already a paragraph path — use offsets directly
-        let total = node.paragraph_text().chars().count();
-        let start = seg_start.unwrap_or(0);
-        let end = seg_end.unwrap_or(total);
+        let (start, end) = bookmark_offsets(seg_path, bookmark_text_len(node), seg_start, seg_end)?;
         return Ok((seg_path.to_string(), start, end));
     }
 
@@ -287,18 +290,31 @@ fn resolve_range_to_paragraph(
 
         let (node_start, node_end) =
             compute_text_range_in_paragraph(para_node, &para_path, seg_path)?;
-        let node_text_len = node_end.saturating_sub(node_start);
-
-        let start = node_start + seg_start.unwrap_or(0);
-        let end = node_start + seg_end.unwrap_or(node_text_len);
-
-        Ok((para_path, start, end))
+        let (start, end) = bookmark_offsets(seg_path, node_end - node_start, seg_start, seg_end)?;
+        Ok((para_path, node_start + start, node_start + end))
     } else {
         Err(HandlerError::InvalidArgument(format!(
             "range-paths must point to a Paragraph, Run, Hyperlink, or TableCell, found: {:?}",
             node.element_type
         )))
     }
+}
+
+fn bookmark_offsets(
+    path: &str,
+    text_len: usize,
+    start: Option<usize>,
+    end: Option<usize>,
+) -> Result<(usize, usize), HandlerError> {
+    let start = start.unwrap_or(0);
+    let end = end.unwrap_or(text_len);
+    if start > end || end > text_len {
+        return Err(HandlerError::InvalidArgument(format!(
+            "bookmark range {}[{}..{}] is outside text length {}",
+            path, start, end, text_len
+        )));
+    }
+    Ok((start, end))
 }
 
 fn resolve_segments_to_paragraph_ranges(
@@ -399,11 +415,20 @@ fn resolve_cell_range_to_paragraph_ranges(
         let overlap_start = target_start.max(para_start);
         let overlap_end = target_end.min(para_end);
         if overlap_start < overlap_end || (text_len == 0 && target_start == para_start) {
-            ranges.push(ParagraphRange {
-                path: format!("{}/p[{}]", cell_path, para_idx),
-                start: overlap_start.saturating_sub(para_start),
-                end: overlap_end.saturating_sub(para_start),
-            });
+            let path = format!("{}/p[{}]", cell_path, para_idx);
+            let start = overlap_start.saturating_sub(para_start);
+            let end = overlap_end.saturating_sub(para_start);
+            if text_len == bookmark_text_len(child) {
+                ranges.push(ParagraphRange { path, start, end });
+            } else {
+                CellBookmarkRanges {
+                    target: start..end,
+                    cell_offset: 0,
+                    paragraph_offsets: HashMap::new(),
+                    ranges: &mut ranges,
+                }
+                .visit(child, &path, &path, false);
+            }
         }
 
         cursor = para_end;
@@ -436,6 +461,71 @@ fn cell_text_len(cell: &WordNode) -> usize {
         .sum();
 
     text_len + para_count.saturating_sub(1)
+}
+
+/// A cell is extracted as one flattened span, including embedded paragraphs.
+/// Project its text back to the individual paragraphs that own the characters.
+struct CellBookmarkRanges<'a> {
+    target: Range<usize>,
+    cell_offset: usize,
+    paragraph_offsets: HashMap<String, usize>,
+    ranges: &'a mut Vec<ParagraphRange>,
+}
+
+impl CellBookmarkRanges<'_> {
+    fn visit(&mut self, node: &WordNode, path: &str, paragraph: &str, in_run: bool) {
+        if let Some(text) = node.flattened_leaf_text() {
+            let start = self.cell_offset;
+            self.cell_offset += text.chars().count();
+            if in_run {
+                let inline_len = node.inline_text().map_or(0, |text| text.chars().count());
+                let paragraph_offset = self
+                    .paragraph_offsets
+                    .entry(paragraph.to_owned())
+                    .or_default();
+                let lo = self.target.start.saturating_sub(start).min(inline_len);
+                let hi = self.target.end.saturating_sub(start).min(inline_len);
+                if lo < hi {
+                    let start = *paragraph_offset + lo;
+                    let end = *paragraph_offset + hi;
+                    if let Some(previous) = self
+                        .ranges
+                        .last_mut()
+                        .filter(|range| range.path == paragraph && range.end == start)
+                    {
+                        previous.end = end;
+                    } else {
+                        self.ranges.push(ParagraphRange {
+                            path: paragraph.to_owned(),
+                            start,
+                            end,
+                        });
+                    }
+                }
+                *paragraph_offset += inline_len;
+            }
+            return;
+        }
+
+        let paragraph = if node.element_type == WordElementType::Paragraph {
+            path
+        } else {
+            paragraph
+        };
+        let mut counts = HashMap::new();
+        for (_, child) in visible_children(node) {
+            let name = child.element_type.to_path_name();
+            let index = counts.entry(name).or_insert(0);
+            *index += 1;
+            let child_path = format!("{}/{}[{}]", path, name, *index);
+            self.visit(
+                child,
+                &child_path,
+                paragraph,
+                node.element_type == WordElementType::Run,
+            );
+        }
+    }
 }
 
 /// Extract the enclosing paragraph path from a paragraph/run/hyperlink path.
@@ -480,18 +570,18 @@ fn find_text_range_by_path(
 ) -> Option<(usize, usize)> {
     if current_path == target_path {
         let start = *offset;
-        let len = node.paragraph_text().chars().count();
+        let len = bookmark_text_len(node);
         *offset += len;
         return Some((start, start + len));
     }
 
     if node.element_type == WordElementType::Run {
-        *offset += node.paragraph_text().chars().count();
+        *offset += bookmark_text_len(node);
         return None;
     }
 
     let mut type_counts: HashMap<String, usize> = HashMap::new();
-    for child in &node.children {
+    for (_, child) in bookmark_children(node) {
         let name = child.element_type.to_path_name().to_string();
         let idx = type_counts.entry(name.clone()).or_insert(0);
         *idx += 1;
@@ -538,304 +628,131 @@ fn add_bookmark_by_range(
     format_props.remove("endpara");
 
     let paragraph_ranges = resolve_segments_to_paragraph_ranges(dom, segments)?;
-
-    // For range-paths with a single segment, wrap around that range
-    if paragraph_ranges.len() == 1 {
-        let range = &paragraph_ranges[0];
-        let para_path = range.path.clone();
-        let target_start = range.start;
-        let target_end = range.end;
-
-        let para_node = navigate_to_element_mut(dom, &para_path)?;
-        if para_node.element_type != WordElementType::Paragraph {
-            return Err(HandlerError::InvalidArgument(format!(
-                "range-paths for bookmark must point to a Paragraph, found: {:?}",
-                para_node.element_type
-            )));
-        }
-
-        // Collect runs with their text offsets
-        let mut collected_runs = Vec::new();
-        let mut path_tracker = Vec::new();
-        collect_run_locations(para_node, &mut path_tracker, &mut collected_runs);
-
-        let mut global_start = 0;
-        let mut runs_with_spans: Vec<(Vec<usize>, usize, usize)> = Vec::new();
-        for (path, text) in &collected_runs {
-            let len = text.chars().count();
-            let global_end = global_start + len;
-            runs_with_spans.push((path.clone(), global_start, global_end));
-            global_start = global_end;
-        }
-
-        let _total_text_len = global_start;
-        // target_start/target_end already resolved to paragraph-level offsets by resolve_range_to_paragraph
-
-        // Phase 1: Split runs at char boundaries (reverse order for stable indices)
-        // Track which split fragments fall inside the bookmark range.
-        // For each overlapping run, we produce [left, mid, right] where:
-        //   left  = chars before the range  (outside bookmark)
-        //   mid   = chars inside the range  (inside bookmark — gets format props)
-        //   right = chars after the range   (outside bookmark)
-        let mut inside_fragment_indices: Vec<(Vec<usize>, usize)> = Vec::new();
-
-        for (path, r_start, r_end) in runs_with_spans.iter().rev() {
-            let overlap_start = (*r_start).max(target_start);
-            let overlap_end = (*r_end).min(target_end);
-
-            if overlap_start >= overlap_end {
-                continue;
-            }
-
-            let local_start = overlap_start - *r_start;
-            let local_end = overlap_end - *r_start;
-
-            let parent_path = &path[..path.len() - 1];
-            let last_idx = path[path.len() - 1];
-
-            let para_node = navigate_to_element_mut(dom, &para_path)?;
-            let run_parent = get_node_mut_by_path(para_node, parent_path);
-            let run = run_parent.children[last_idx].clone();
-            let text = run.paragraph_text();
-
-            let byte_start = text
-                .char_indices()
-                .nth(local_start)
-                .map(|(i, _)| i)
-                .unwrap_or(text.len());
-            let byte_end = text
-                .char_indices()
-                .nth(local_end)
-                .map(|(i, _)| i)
-                .unwrap_or(text.len());
-
-            let (left, rest) = crate::helpers::split_run_at_offset(&run, byte_start);
-            let mut mid = None;
-            let mut right = None;
-            if let Some(r) = rest {
-                let (m, rg) = crate::helpers::split_run_at_offset(&r, byte_end - byte_start);
-                mid = m;
-                right = rg;
-            }
-
-            // Track fragment presence before moving values
-            let left_present = left.is_some();
-            let mid_present = mid.is_some();
-
-            let mut inserted = Vec::new();
-            if let Some(l) = left {
-                inserted.push(l);
-            }
-            if let Some(mut m) = mid {
-                if !format_props.is_empty() {
-                    merge_run_properties(&mut m, &format_props);
-                }
-                inserted.push(m);
-            }
-            if let Some(rg) = right {
-                inserted.push(rg);
-            }
-
-            // Record which inserted fragment is the "mid" (inside-range) one
-            // left occupies index 0 if present, mid occupies index left_count
-            let left_count = if left_present { 1 } else { 0 };
-            if mid_present {
-                inside_fragment_indices.push((parent_path.to_vec(), last_idx + left_count));
-            }
-
-            let para_node = navigate_to_element_mut(dom, &para_path)?;
-            let run_parent = get_node_mut_by_path(para_node, parent_path);
-            run_parent.children.splice(last_idx..=last_idx, inserted);
-        }
-
-        // Phase 2: Insert bookmarkStart/bookmarkEnd around the inside-range fragments.
-        // Recursively locate text boundaries so ranges inside hyperlinks place the
-        // bookmark markers inside the hyperlink rather than around the whole wrapper.
-        let para_node = navigate_to_element_mut(dom, &para_path)?;
-        let start_point = find_insertion_point_for_text_offset(para_node, target_start, false);
-        let end_point = find_insertion_point_for_text_offset(para_node, target_end, true);
-
-        // Insert bookmarkEnd first (at the later text boundary) so bookmarkStart
-        // indices stay valid when both markers share a parent.
-        insert_at_text_point(para_node, end_point, bookmark_end.clone(), true);
-
-        let para_node = navigate_to_element_mut(dom, &para_path)?;
-        insert_at_text_point(para_node, start_point, bookmark_start.clone(), false);
-
-        let quoted = quote_attr_value_if_needed(&bk_name)?;
-        return Ok(format!("{}/bookmarkStart[@name={}]", para_path, quoted));
-    }
-
-    // Multi-segment range: bookmarkStart at first segment start, bookmarkEnd at last segment end
-    // Process each segment to split runs at its boundaries.
-    let first_range = &paragraph_ranges[0];
-    let last_range = paragraph_ranges.last().unwrap();
-    let first_para_path = first_range.path.clone();
-    let first_target_start = first_range.start;
-    let last_para_path = last_range.path.clone();
-    let last_target_end = last_range.end;
-
-    // Process each segment: split runs at boundaries
+    let first = &paragraph_ranges[0];
+    let last = paragraph_ranges.last().unwrap();
+    let mut by_paragraph: HashMap<&str, Vec<&ParagraphRange>> = HashMap::new();
     for range in &paragraph_ranges {
-        let para_path = &range.path;
-        let seg_target_start = range.start;
-        let seg_target_end = range.end;
-        let para_node = navigate_to_element_mut(dom, para_path)?;
-        if para_node.element_type != WordElementType::Paragraph {
-            return Err(HandlerError::InvalidArgument(
-                "range-paths for bookmark must point to Paragraphs".to_string(),
-            ));
-        }
-
-        let mut collected_runs = Vec::new();
-        let mut path_tracker = Vec::new();
-        collect_run_locations(para_node, &mut path_tracker, &mut collected_runs);
-
-        let mut global_start = 0;
-        let mut runs_with_spans: Vec<(Vec<usize>, usize, usize)> = Vec::new();
-        for (path, text) in &collected_runs {
-            let len = text.chars().count();
-            let global_end = global_start + len;
-            runs_with_spans.push((path.clone(), global_start, global_end));
-            global_start = global_end;
-        }
-
-        let target_start = seg_target_start;
-        let target_end = seg_target_end;
-
-        for (path, r_start, r_end) in runs_with_spans.iter().rev() {
-            let overlap_start = (*r_start).max(target_start);
-            let overlap_end = (*r_end).min(target_end);
-
-            if overlap_start >= overlap_end {
-                continue;
-            }
-
-            let local_start = overlap_start - *r_start;
-            let local_end = overlap_end - *r_start;
-
-            let parent_path = &path[..path.len() - 1];
-            let last_idx = path[path.len() - 1];
-
-            let para_node = navigate_to_element_mut(dom, para_path)?;
-            let run_parent = get_node_mut_by_path(para_node, parent_path);
-            let run = run_parent.children[last_idx].clone();
-            let text = run.paragraph_text();
-
-            let byte_start = text
-                .char_indices()
-                .nth(local_start)
-                .map(|(i, _)| i)
-                .unwrap_or(text.len());
-            let byte_end = text
-                .char_indices()
-                .nth(local_end)
-                .map(|(i, _)| i)
-                .unwrap_or(text.len());
-
-            let (left, rest) = crate::helpers::split_run_at_offset(&run, byte_start);
-            let mut mid = None;
-            let mut right = None;
-            if let Some(r) = rest {
-                let (m, rg) = crate::helpers::split_run_at_offset(&r, byte_end - byte_start);
-                mid = m;
-                right = rg;
-            }
-
-            let mut inserted = Vec::new();
-            if let Some(l) = left {
-                inserted.push(l);
-            }
-            if let Some(mut m) = mid {
-                if !format_props.is_empty() {
-                    merge_run_properties(&mut m, &format_props);
-                }
-                inserted.push(m);
-            }
-            if let Some(rg) = right {
-                inserted.push(rg);
-            }
-
-            let para_node = navigate_to_element_mut(dom, para_path)?;
-            let run_parent = get_node_mut_by_path(para_node, parent_path);
-            run_parent.children.splice(last_idx..=last_idx, inserted);
-        }
+        by_paragraph.entry(&range.path).or_default().push(range);
     }
+    let mut paragraphs: Vec<_> = by_paragraph.into_iter().collect();
+    // A split in an outer run can move a whole drawing to a new run. Finish
+    // edits inside that drawing while its original path still resolves.
+    paragraphs.sort_unstable_by_key(|(path, _)| Reverse(path.len()));
 
-    // Insert bookmarkStart at the correct position in the first segment's paragraph
-    {
-        let target_start = first_target_start;
-        let para_node = navigate_to_element_mut(dom, &first_para_path)?;
-
-        let mut cumulative = 0;
-        let mut bk_start_idx: Option<usize> = None;
-        for (i, child) in para_node.children.iter().enumerate() {
-            if child.element_type == WordElementType::ParagraphProperties
-                || child.element_type == WordElementType::BookmarkStart
-                || child.element_type == WordElementType::BookmarkEnd
-            {
-                continue;
-            }
-            let text_len = child.paragraph_text().chars().count();
-            if text_len == 0 {
-                continue;
-            }
-            if bk_start_idx.is_none() && cumulative + text_len > target_start {
-                bk_start_idx = Some(i);
-            }
-            cumulative += text_len;
+    for (path, ranges) in &paragraphs {
+        let paragraph = navigate_to_element_mut(dom, path)?;
+        for range in ranges {
+            format_paragraph_span(paragraph, range.start, range.end, &format_props);
         }
-
-        if let Some(start_idx) = bk_start_idx {
-            para_node.children.insert(start_idx, bookmark_start.clone());
-        } else {
-            let past_ppr = if para_node.children.first().map(|c| c.element_type.clone())
-                == Some(WordElementType::ParagraphProperties)
-            {
-                1
-            } else {
-                0
-            };
-            para_node.children.insert(past_ppr, bookmark_start.clone());
+        let start = (*path == first.path)
+            .then(|| find_insertion_point_for_text_offset(paragraph, first.start, false));
+        if *path == last.path {
+            let point = find_insertion_point_for_text_offset(paragraph, last.end, true);
+            insert_at_text_point(paragraph, point, bookmark_end.clone(), true);
         }
-    }
-
-    // Insert bookmarkEnd at the correct position in the last segment's paragraph
-    {
-        let target_end = last_target_end;
-        let para_node = navigate_to_element_mut(dom, &last_para_path)?;
-
-        let mut cumulative = 0;
-        let mut bk_end_idx: Option<usize> = None;
-        for (i, child) in para_node.children.iter().enumerate() {
-            if child.element_type == WordElementType::ParagraphProperties
-                || child.element_type == WordElementType::BookmarkStart
-                || child.element_type == WordElementType::BookmarkEnd
-            {
-                continue;
-            }
-            let text_len = child.paragraph_text().chars().count();
-            if text_len == 0 {
-                continue;
-            }
-            cumulative += text_len;
-            if bk_end_idx.is_none() && cumulative >= target_end {
-                bk_end_idx = Some(i + 1);
-            }
-        }
-
-        if let Some(end_idx) = bk_end_idx {
-            para_node.children.insert(end_idx, bookmark_end.clone());
-        } else {
-            para_node.children.push(bookmark_end.clone());
+        if let Some(point) = start {
+            insert_at_text_point(paragraph, point, bookmark_start.clone(), false);
         }
     }
 
     let quoted = quote_attr_value_if_needed(&bk_name)?;
-    Ok(format!(
-        "{}/bookmarkStart[@name={}]",
-        first_para_path, quoted
-    ))
+    let selector = format!("bookmarkStart[@name={}]", quoted);
+    let expected = format!("{}/{}", first.path, selector);
+    if navigate_to_element(dom, &expected).is_ok() {
+        return Ok(expected);
+    }
+    // Inline wrappers may contain the marker, and an edited ancestor may
+    // have moved the run that carries the start paragraph.
+    let root_path = paragraphs
+        .iter()
+        .rev()
+        .map(|(path, _)| *path)
+        .find(|path| {
+            *path == first.path
+                || first
+                    .path
+                    .strip_prefix(path)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .unwrap_or(&first.path);
+    let root = navigate_to_element(dom, root_path)?;
+    Ok(crate::query::query_subtree(root, &selector, root_path)?
+        .into_iter()
+        .next()
+        .and_then(|node| {
+            node.path
+                .rsplit_once('/')
+                .map(|(parent, _)| format!("{}/{}", parent, selector))
+        })
+        .unwrap_or(expected))
+}
+
+pub(crate) fn format_paragraph_ranges(
+    dom: &mut WordDom,
+    segments: &[PathRangeSegment],
+    properties: &HashMap<String, String>,
+) -> Result<(), HandlerError> {
+    let mut ranges = resolve_segments_to_paragraph_ranges(dom, segments)?;
+    ranges.retain(|range| range.start < range.end);
+    if ranges.is_empty() {
+        return Err(HandlerError::InvalidArgument(
+            "range_paths did not overlap editable text".to_string(),
+        ));
+    }
+    ranges.sort_by_key(|range| Reverse(range.path.len()));
+    for range in ranges {
+        let paragraph = navigate_to_element_mut(dom, &range.path)?;
+        format_paragraph_span(paragraph, range.start, range.end, properties);
+    }
+    Ok(())
+}
+
+fn format_paragraph_span(
+    paragraph: &mut WordNode,
+    start: usize,
+    end: usize,
+    properties: &HashMap<String, String>,
+) {
+    let mut runs = Vec::new();
+    collect_bookmark_runs(paragraph, &mut Vec::new(), &mut runs);
+    let mut cursor = runs
+        .iter()
+        .map(|(_, text)| text.chars().count())
+        .sum::<usize>();
+
+    for (path, text) in runs.into_iter().rev() {
+        let run_end = cursor;
+        cursor -= text.chars().count();
+        let overlap_start = cursor.max(start);
+        let overlap_end = run_end.min(end);
+        if overlap_start >= overlap_end {
+            continue;
+        }
+
+        let start_byte = text
+            .char_indices()
+            .nth(overlap_start - cursor)
+            .map_or(text.len(), |(index, _)| index);
+        let end_byte = text
+            .char_indices()
+            .nth(overlap_end - cursor)
+            .map_or(text.len(), |(index, _)| index);
+        let (&index, parent_path) = path.split_last().expect("run inside a paragraph");
+        let parent = get_node_mut_by_path(paragraph, parent_path);
+        let (left, rest) =
+            split_run_at_bookmark_boundary(&parent.children[index], start_byte, false);
+        let rest = rest.expect("overlapping nonempty inline text");
+        let (mut middle, right) =
+            split_run_at_bookmark_boundary(&rest, end_byte - start_byte, true);
+        if let Some(run) = &mut middle {
+            if !properties.is_empty() {
+                merge_run_properties(run, properties);
+            }
+        }
+        parent
+            .children
+            .splice(index..=index, [left, middle, right].into_iter().flatten());
+    }
 }
 
 /// Add bookmark using --wrap mode: insert bookmarkStart before the target element
@@ -1648,20 +1565,56 @@ fn resolve_insert_index(
     }
 }
 
-// ─── Helper functions shared with range highlights ──────────────
+// ─── Paragraph-local bookmark coordinates ──────────────────────
 
-fn collect_run_locations(
+fn visible_children(node: &WordNode) -> impl Iterator<Item = (usize, &WordNode)> {
+    let alternate_content = is_alternate_content(node);
+    let preferred = alternate_content
+        .then(|| preferred_alternate_content_child(node))
+        .flatten();
+    node.children
+        .iter()
+        .enumerate()
+        .filter(move |(index, _)| !alternate_content || preferred == Some(*index))
+}
+
+fn bookmark_children(node: &WordNode) -> impl Iterator<Item = (usize, &WordNode)> {
+    visible_children(node).filter(|(_, child)| child.element_type != WordElementType::Paragraph)
+}
+
+fn bookmark_text_len(node: &WordNode) -> usize {
+    if node.element_type == WordElementType::Run {
+        return node
+            .children
+            .iter()
+            .filter_map(WordNode::inline_text)
+            .map(|text| text.chars().count())
+            .sum();
+    }
+    bookmark_children(node)
+        .map(|(_, child)| bookmark_text_len(child))
+        .sum()
+}
+
+fn collect_bookmark_runs(
     node: &WordNode,
     current_path: &mut Vec<usize>,
     runs: &mut Vec<(Vec<usize>, String)>,
 ) {
     if node.element_type == WordElementType::Run {
-        runs.push((current_path.clone(), node.paragraph_text()));
+        let text = node
+            .children
+            .iter()
+            .filter_map(WordNode::inline_text)
+            .collect::<String>();
+        if !text.is_empty() {
+            runs.push((current_path.clone(), text));
+        }
         return;
     }
-    for (i, child) in node.children.iter().enumerate() {
+    for (i, child) in bookmark_children(node) {
         current_path.push(i);
-        collect_run_locations(child, current_path, runs);
+        collect_bookmark_runs(child, current_path, runs);
         current_path.pop();
     }
 }
@@ -1702,7 +1655,7 @@ fn find_insertion_point_recursive(
     end_boundary: bool,
     cumulative: &mut usize,
 ) -> Option<InsertionPoint> {
-    for (idx, child) in node.children.iter().enumerate() {
+    for (idx, child) in bookmark_children(node) {
         if child.element_type == WordElementType::ParagraphProperties
             || child.element_type == WordElementType::RunProperties
             || child.element_type == WordElementType::BookmarkStart
@@ -1712,7 +1665,7 @@ fn find_insertion_point_recursive(
         }
 
         if child.element_type == WordElementType::Run {
-            let len = child.paragraph_text().chars().count();
+            let len = bookmark_text_len(child);
             if len == 0 {
                 continue;
             }
@@ -3912,5 +3865,146 @@ mod bookmark_end_tests {
                     .iter()
                     .any(|child| child.element_type == WordElementType::Tab)
         })
+    }
+}
+
+#[cfg(test)]
+mod bookmark_range_tests {
+    use super::*;
+    use crate::handler::parse_document_xml;
+    use crate::text_offset::extract_text_with_offsets;
+
+    const VML_BOX: &str = "/body/p[1]/r[1]/pict[1]/shape[1]/textbox[1]/txbxContent[1]";
+
+    fn document(body: &str) -> WordDom {
+        parse_document_xml(&format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                xmlns:v="urn:schemas-microsoft-com:vml" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                <w:body>{body}</w:body></w:document>"#
+        ))
+        .unwrap()
+    }
+
+    fn add_range(dom: &mut WordDom, name: &str, range: &str) -> Result<String, HandlerError> {
+        let properties = HashMap::from([
+            ("name".to_owned(), name.to_owned()),
+            ("range_paths".to_owned(), range.to_owned()),
+        ]);
+        add_element(
+            dom,
+            "/body/p[1]",
+            "bookmark",
+            InsertPosition::Append,
+            &properties,
+            None,
+        )
+    }
+
+    fn bookmarked_text(dom: &WordDom, start_path: &str) -> String {
+        fn visit(node: &WordNode, id: &str, active: &mut bool, text: &mut String) {
+            let marker = node.attributes.get("id").is_some_and(|value| value == id);
+            if marker && node.element_type == WordElementType::BookmarkStart {
+                *active = true;
+            } else if marker && node.element_type == WordElementType::BookmarkEnd {
+                *active = false;
+            } else if *active {
+                if let Some(inline) = node.inline_text() {
+                    text.push_str(inline);
+                }
+            }
+            for (_, child) in visible_children(node) {
+                visit(child, id, active, text);
+            }
+        }
+
+        let start = navigate_to_element(dom, start_path).unwrap();
+        let mut text = String::new();
+        visit(&dom.root, &start.attributes["id"], &mut false, &mut text);
+        text
+    }
+
+    #[test]
+    fn body_bookmark_leaves_vml_paragraphs_and_table_paths_addressable() {
+        let mut dom = document(
+            r#"<w:p>
+                <w:r><w:pict><v:shape><v:textbox><w:txbxContent>
+                    <w:p><w:r><w:t>文本框一</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>文本框二</w:t></w:r></w:p>
+                    <w:tbl><w:tr><w:tc><w:p><w:r><w:t>内嵌表格</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+                </w:txbxContent></v:textbox></v:shape></w:pict></w:r>
+                <w:r><w:t>日期2026-12-09正文</w:t></w:r>
+            </w:p>"#,
+        );
+        let original = extract_text_with_offsets(&dom).unwrap().full_text;
+        let ranges = handler_common::parse_range_paths("/body/p[1][2..12]").unwrap();
+        format_paragraph_ranges(
+            &mut dom,
+            &ranges,
+            &HashMap::from([("color".into(), "FF0000".into())]),
+        )
+        .unwrap();
+        let date = add_range(&mut dom, "date", "/body/p[1][2..12]").unwrap();
+        let textbox = add_range(
+            &mut dom,
+            "textbox",
+            &format!("{VML_BOX}/p[1][0..4],{VML_BOX}/p[2][0..4]"),
+        )
+        .unwrap();
+        let table = add_range(
+            &mut dom,
+            "table",
+            &format!("{VML_BOX}/tbl[1]/tr[1]/tc[1]/p[1][0..4]"),
+        )
+        .unwrap();
+        assert_eq!(bookmarked_text(&dom, &date), "2026-12-09");
+        assert_eq!(bookmarked_text(&dom, &textbox), "文本框一文本框二");
+        assert_eq!(bookmarked_text(&dom, &table), "内嵌表格");
+        assert_eq!(extract_text_with_offsets(&dom).unwrap().full_text, original);
+    }
+
+    #[test]
+    fn bookmark_crosses_a_drawing_textbox_and_the_outer_run() {
+        let mut dom = document(
+            r#"<w:p><w:r>
+                <w:t>前缀</w:t>
+                <w:drawing><a:graphic><w:txbxContent>
+                    <w:p><w:r><w:t>文本框</w:t></w:r></w:p>
+                </w:txbxContent></a:graphic></w:drawing>
+                <w:t>正文后缀</w:t>
+            </w:r></w:p>"#,
+        );
+        let original = extract_text_with_offsets(&dom).unwrap().full_text;
+        let body = add_range(&mut dom, "body", "/body/p[1][2..4]").unwrap();
+        assert_eq!(bookmarked_text(&dom, &body), "正文");
+        let mixed = add_range(
+            &mut dom,
+            "mixed",
+            "/body/p[1]/r[1]/drawing[1]/graphic[1]/txbxContent[1]/p[1][0..3],/body/p[1][2..4]",
+        )
+        .unwrap();
+        assert_eq!(bookmarked_text(&dom, &mixed), "文本框正文");
+        assert_eq!(extract_text_with_offsets(&dom).unwrap().full_text, original);
+    }
+
+    #[test]
+    fn flattened_table_cell_resolves_embedded_text_and_body_offsets() {
+        let mut dom = document(
+            r#"<w:tbl><w:tr><w:tc>
+                <w:p>
+                    <w:r><w:pict><v:shape><v:textbox><w:txbxContent>
+                        <w:p><w:r><w:t>框内</w:t></w:r></w:p>
+                    </w:txbxContent></v:textbox></v:shape></w:pict></w:r>
+                    <w:r><w:t>编号123</w:t></w:r>
+                </w:p>
+                <w:p><w:r><w:t>尾</w:t></w:r></w:p>
+            </w:tc></w:tr></w:tbl>"#,
+        );
+        let original = extract_text_with_offsets(&dom).unwrap().full_text;
+        assert_eq!(original, "框内编号123\n尾");
+        let body = add_range(&mut dom, "body", "/body/tbl[1]/tr[1]/tc[1][4..7]").unwrap();
+        let textbox = add_range(&mut dom, "box", "/body/tbl[1]/tr[1]/tc[1][0..2]").unwrap();
+        assert_eq!(bookmarked_text(&dom, &body), "123");
+        assert_eq!(bookmarked_text(&dom, &textbox), "框内");
+        assert_eq!(extract_text_with_offsets(&dom).unwrap().full_text, original);
     }
 }

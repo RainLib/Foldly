@@ -250,30 +250,37 @@ impl WordNode {
         result
     }
 
+    /// Text contributed by a direct child of a run during text extraction.
+    pub(crate) fn inline_text(&self) -> Option<&str> {
+        match self.element_type {
+            WordElementType::Text => Some(self.text_content.as_deref().unwrap_or_default()),
+            WordElementType::Tab => Some("\t"),
+            WordElementType::Break => Some("\n"),
+            _ => None,
+        }
+    }
+
+    /// The legacy flattened paragraph and table-cell text includes a page label.
+    pub(crate) fn flattened_leaf_text(&self) -> Option<&str> {
+        if self.element_type == WordElementType::Break
+            && self
+                .attributes
+                .get("type")
+                .is_some_and(|value| value == "page")
+        {
+            Some("\n--- Page Break ---\n")
+        } else {
+            self.inline_text()
+        }
+    }
+
     /// Recursively collect all text content from w:t children.
     fn collect_text_into(&self, buf: &mut String) {
+        if let Some(text) = self.flattened_leaf_text() {
+            buf.push_str(text);
+            return;
+        }
         match &self.element_type {
-            WordElementType::Text => {
-                if let Some(t) = &self.text_content {
-                    buf.push_str(t);
-                }
-            }
-            WordElementType::Tab => {
-                buf.push('\t');
-            }
-            WordElementType::Break => {
-                // Line break within a run — add newline
-                let break_type = self
-                    .attributes
-                    .get("type")
-                    .map(|s| s.as_str())
-                    .unwrap_or("");
-                if break_type == "page" {
-                    buf.push_str("\n--- Page Break ---\n");
-                } else {
-                    buf.push('\n');
-                }
-            }
             WordElementType::Unknown(local) if local == "AlternateContent" => {
                 // mc:AlternateContent holds equivalent renderings of the same
                 // content (a modern Choice plus a legacy Fallback, e.g. a
