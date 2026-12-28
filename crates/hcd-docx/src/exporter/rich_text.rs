@@ -176,7 +176,7 @@ fn flush<W: Write>(
                 )?;
             }
         } else {
-            if child.iter().all(|event| matches!(event, Event::Text(text) if text.as_ref().iter().all(u8::is_ascii_whitespace))) {
+            if child.iter().all(|event| matches!(event, Event::Text(text) if text.iter().all(u8::is_ascii_whitespace))) {
                 write_events(writer, child.to_vec())?;
                 continue;
             }

@@ -129,6 +129,26 @@ pub trait DocumentHandler: Send {
 
     // === **NEW**: Text Offset Mapping ===
     fn extract_text_with_offsets(&self) -> Result<TextOffsetMap, HandlerError>;
+
+    /// Extract DOCX drawings and optionally write original media once per ZIP part.
+    fn extract_text_with_images(
+        &self,
+        _offsets: bool,
+        _pages: bool,
+        _output_dir: Option<&std::path::Path>,
+        _names: &[String],
+    ) -> Result<serde_json::Value, HandlerError> {
+        Err(HandlerError::UnsupportedMode(
+            "extract-text --with-images requires DOCX".into(),
+        ))
+    }
+
+    /// Opt-in JSON extraction for formats with a physical layout engine.
+    fn extract_text_with_pages(&self) -> Result<serde_json::Value, HandlerError> {
+        Err(HandlerError::UnsupportedMode(
+            "extract-text --with-pages requires an on-disk DOCX".into(),
+        ))
+    }
 }
 
 /// Result of a template merge operation.

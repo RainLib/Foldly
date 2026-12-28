@@ -151,6 +151,8 @@ The CLI is also available directly to an agent's shell:
 ./target/release/officecli help docx paragraph
 ```
 
+Add `--with-pages` for [estimated DOCX pages, bookmarks and pictures](docs/docx-pagination.md) in the same extraction. Use `--with-images --image-output-dir ./images` to export original PNG/JPEG media and per-drawing anchors. Combine the two flags for estimated picture bounds.
+
 ### 2. Connect to a user's current file and selection
 
 Enable selection MCP when initializing the workspace (`--selection-mcp`); the local demo already enables it. Select content, choose the task files under **Global AI**, then use **Copy MCP configuration for the selected range**. These short-lived Streamable HTTP connections are scoped to their file and selected target. Their tools include `read_selection` and the authorized edit operation, such as `replace_selected_text`, `edit_selected_cells`, `edit_canvas_selection` or `append_to_file`.

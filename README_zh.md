@@ -151,6 +151,8 @@ npm run demo --prefix examples/hdoc/embed-host
 ./target/release/officecli help docx paragraph
 ```
 
+DOCX 可加 `--with-pages` 在一次抽取中获得 [Rust 估算页码、书签和图片位置](docs/docx-pagination.md)。 可用 `--with-images --image-output-dir ./images` 导出 PNG/JPEG 原图和各次引用的位置。与分页参数同时使用时，还可获得估算的页面坐标。
+
 ### 2. 接到用户正在编辑的文件和选区
 
 初始化工作区时通过 `--selection-mcp` 开启选区 MCP，本地演示已开启。在工作台选中内容，在「全局 AI → 任务文件」指定目标，再点击「复制所选范围的 MCP 配置」。工作台提供短期 Streamable HTTP 连接，绑定文件与当前选区。工具包括 `read_selection` 以及该授权允许的修改操作，例如 `replace_selected_text`、`edit_selected_cells`、`edit_canvas_selection` 或 `append_to_file`。

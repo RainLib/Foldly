@@ -5,6 +5,7 @@ pub mod helpers;
 pub mod html_preview;
 pub mod mutations;
 pub mod navigation;
+mod pagination;
 pub mod para_id;
 pub mod query;
 pub mod raw;

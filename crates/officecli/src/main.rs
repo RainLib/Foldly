@@ -6,6 +6,7 @@
 
 mod capabilities;
 mod commands;
+mod extract_worker;
 mod hdoc_remote;
 mod hdoc_server;
 mod mcp;
@@ -84,6 +85,14 @@ struct Cli {
 }
 
 fn main() {
+    if std::env::args_os().len() == 2
+        && std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--extract-worker"))
+    {
+        if extract_worker::serve(std::io::stdin().lock(), std::io::stdout().lock()).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     // Keep this as an exact one-argument early dispatch, matching the C# CLI.
     // It deliberately bypasses clap so downstream tooling can fingerprint the
     // embedded help surface without requiring a document subcommand.

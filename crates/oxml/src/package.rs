@@ -2,6 +2,7 @@ use crate::content_types::{ContentTypes, ContentTypesError};
 use crate::rels::{Relationships, RelsError};
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::{Mutex, OnceLock};
 use thiserror::Error;
 use zip::read::ZipArchive;
 use zip::write::{SimpleFileOptions, ZipWriter};
@@ -40,6 +41,13 @@ pub enum PackageError {
     ResourceLimit(String),
 }
 
+// Read-only handlers can stream large binary entries without materializing
+// their data. Retain the original file handle, even if its path is replaced.
+struct DeferredParts {
+    archive: Mutex<ZipArchive<std::fs::File>>,
+    data: HashMap<String, OnceLock<Vec<u8>>>,
+}
+
 /// Represents an OOXML package (ZIP file with XML parts).
 pub struct OxmlPackage {
     /// Path to the original file
@@ -48,6 +56,9 @@ pub struct OxmlPackage {
     editable: bool,
     /// Parts stored as (path -> XML/binary content)
     parts: HashMap<String, Vec<u8>>,
+    // Keep source ZIP order for consumers whose identifiers depend on it.
+    source_parts: Vec<String>,
+    deferred: Option<Box<DeferredParts>>,
     /// Content types from [Content_Types].xml
     content_types: ContentTypes,
     /// Relationships from _rels/.rels
@@ -63,6 +74,8 @@ impl OxmlPackage {
             file_path: path.to_string(),
             editable: true,
             parts: HashMap::new(),
+            source_parts: Vec::new(),
+            deferred: None,
             content_types: ContentTypes::empty(),
             root_rels: Relationships::empty(),
             dirty_parts: Vec::new(),
@@ -71,17 +84,38 @@ impl OxmlPackage {
 
     /// Open an OOXML package from a file path.
     pub fn open(path: &str, editable: bool) -> Result<Self, PackageError> {
+        Self::open_inner(path, editable, |_| false)
+    }
+
+    /// Defer selected non-XML parts in a read-only package. Normal byte
+    /// access still works. Stream a part to avoid caching its entire payload.
+    pub fn open_deferred(path: &str, defer: impl Fn(&str) -> bool) -> Result<Self, PackageError> {
+        Self::open_inner(path, false, defer)
+    }
+
+    fn open_inner(
+        path: &str,
+        editable: bool,
+        defer: impl Fn(&str) -> bool,
+    ) -> Result<Self, PackageError> {
         let file = std::fs::File::open(path)?;
         let mut archive = ZipArchive::new(file)?;
 
         guard_zip_resources(&mut archive)?;
 
         let mut parts = HashMap::new();
+        let mut source_parts = Vec::with_capacity(archive.len());
+        let mut deferred = HashMap::new();
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
             let entry_path = entry.name().to_string();
             let mut content = Vec::new();
-            entry.read_to_end(&mut content)?;
+            if !is_xml_part(&entry_path) && defer(&entry_path) {
+                deferred.insert(entry_path.clone(), OnceLock::new());
+            } else {
+                entry.read_to_end(&mut content)?;
+            }
+            source_parts.push(entry_path.clone());
             parts.insert(entry_path, content);
         }
 
@@ -102,14 +136,60 @@ impl OxmlPackage {
             file_path: path.to_string(),
             editable,
             parts,
+            source_parts,
+            deferred: (!deferred.is_empty()).then(|| {
+                Box::new(DeferredParts {
+                    archive: Mutex::new(archive),
+                    data: deferred,
+                })
+            }),
             content_types,
             root_rels,
             dirty_parts: Vec::new(),
         })
     }
 
+    /// Original part names in ZIP order, before any edits.
+    pub fn source_parts(&self) -> &[String] {
+        &self.source_parts
+    }
+
+    /// Stream a part once. The callback receives the source length and a
+    /// reader bounded by the ZIP entry. No other parts are read into memory.
+    pub fn stream_part<T>(
+        &self,
+        path: &str,
+        read: impl FnOnce(u64, &mut dyn Read) -> std::io::Result<T>,
+    ) -> Result<T, PackageError> {
+        if let Some(deferred) = self.deferred.as_ref().filter(|d| d.data.contains_key(path)) {
+            let mut archive = deferred
+                .archive
+                .lock()
+                .map_err(|_| PackageError::ReadPartError(path.into()))?;
+            let mut entry = archive.by_name(path)?;
+            return Ok(read(entry.size(), &mut entry)?);
+        }
+        let mut bytes = self
+            .parts
+            .get(path)
+            .ok_or_else(|| PackageError::PartNotFound(path.into()))?
+            .as_slice();
+        Ok(read(bytes.len() as u64, &mut bytes)?)
+    }
+
     /// Read a part's content as raw bytes.
     pub fn read_part_bytes(&self, part_path: &str) -> Result<&Vec<u8>, PackageError> {
+        if let Some(cell) = self.deferred.as_ref().and_then(|d| d.data.get(part_path)) {
+            if let Some(bytes) = cell.get() {
+                return Ok(bytes);
+            }
+            let bytes = self.stream_part(part_path, |_, reader| {
+                let mut bytes = Vec::new();
+                reader.read_to_end(&mut bytes)?;
+                Ok(bytes)
+            })?;
+            return Ok(cell.get_or_init(|| bytes));
+        }
         self.parts
             .get(part_path)
             .ok_or_else(|| PackageError::PartNotFound(part_path.to_string()))
@@ -242,11 +322,15 @@ impl OxmlPackage {
             ));
         }
 
-        // Use a unique sibling temp file so concurrent commands cannot race on
-        // the old predictable `<file>.new` name. Keeping it in the target
-        // directory makes the final replacement a same-filesystem operation.
-        let target = std::path::Path::new(&self.file_path);
-        let parent = target
+        self.write_atomic(&self.file_path)?;
+        self.dirty_parts.clear();
+        Ok(())
+    }
+
+    fn write_atomic(&self, path: &str) -> Result<(), PackageError> {
+        // A sibling temp file protects deferred source entries even if the
+        // destination is another name for the same file.
+        let parent = std::path::Path::new(path)
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| std::path::Path::new("."));
@@ -254,22 +338,29 @@ impl OxmlPackage {
             .prefix(".officecli-")
             .suffix(".tmp")
             .tempfile_in(parent)?;
-        let file = temp.reopen()?;
-        let mut writer = zip::ZipWriter::new(file);
+        self.write_archive(temp.reopen()?)?;
+        temp.persist(path)
+            .map_err(|error| PackageError::SaveError(error.error.to_string()))?;
+        Ok(())
+    }
+
+    fn write_archive(&self, file: std::fs::File) -> Result<(), PackageError> {
+        let mut writer = ZipWriter::new(file);
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-
-        for (path, content) in &self.parts {
-            writer.start_file(path, options)?;
-            writer.write_all(content)?;
+        for (part, content) in &self.parts {
+            writer.start_file(part, options)?;
+            if self
+                .deferred
+                .as_ref()
+                .is_some_and(|parts| parts.data.contains_key(part))
+            {
+                self.stream_part(part, |_, reader| std::io::copy(reader, &mut writer))?;
+            } else {
+                writer.write_all(content)?;
+            }
         }
-
         writer.finish()?;
-
-        temp.persist(&self.file_path)
-            .map_err(|error| PackageError::SaveError(error.error.to_string()))?;
-
-        self.dirty_parts.clear();
         Ok(())
     }
 
@@ -280,23 +371,20 @@ impl OxmlPackage {
 
     /// Add a new part to the package.
     pub fn add_part(&mut self, part_path: &str, content: &[u8]) {
+        if let Some(deferred) = &mut self.deferred {
+            deferred.data.remove(part_path);
+        }
         self.parts.insert(part_path.to_string(), content.to_vec());
         self.dirty_parts.push(part_path.to_string());
     }
 
     /// Save the package to a different file path (for create operations).
     pub fn save_as(&mut self, path: &str) -> Result<(), PackageError> {
-        let file = std::fs::File::create(path)?;
-        let mut writer = ZipWriter::new(file);
-        let options =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-
-        for (part_path, content) in &self.parts {
-            writer.start_file(part_path, options)?;
-            writer.write_all(content)?;
+        if self.deferred.is_some() {
+            self.write_atomic(path)?;
+        } else {
+            self.write_archive(std::fs::File::create(path)?)?;
         }
-
-        writer.finish()?;
         self.file_path = path.to_string();
         self.dirty_parts.clear();
         Ok(())
@@ -534,6 +622,45 @@ mod resource_limit_tests {
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[test]
+    fn streaming_keeps_the_original_source_and_save_as_preserves_deferred_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("media.docx");
+        let path = path.to_str().unwrap();
+        let part = "word/media/image1.png";
+        let mut doc = OxmlPackage::create(path);
+        doc.add_part(part, &[9; 8192]);
+        doc.add_part("word/document.xml", b"<document/>");
+        doc.save_as(path).unwrap();
+        let mut streamed = OxmlPackage::open_deferred(path, |_| true).unwrap();
+        assert_eq!(
+            streamed.read_part_xml("word/document.xml").unwrap(),
+            "<document/>"
+        );
+        let prefix = streamed
+            .stream_part(part, |size, input| {
+                assert_eq!(size, 8192);
+                let mut prefix = [0; 4];
+                input.read_exact(&mut prefix)?;
+                Ok(prefix)
+            })
+            .unwrap();
+        assert_eq!(prefix, [9; 4]);
+        assert!(streamed.deferred.as_ref().unwrap().data[part]
+            .get()
+            .is_none());
+        streamed.save_as(path).unwrap();
+        assert_eq!(
+            streamed.read_part_bytes(part).unwrap().as_slice(),
+            &[9; 8192]
+        );
+        let reopened = OxmlPackage::open(path, false).unwrap();
+        assert_eq!(
+            reopened.read_part_bytes(part).unwrap().as_slice(),
+            &[9; 8192]
+        );
+    }
 
     #[test]
     fn save_replaces_existing_package_with_a_unique_sibling_tempfile() {
