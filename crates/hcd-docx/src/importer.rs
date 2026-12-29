@@ -3801,7 +3801,7 @@ where
                     buffer.clear();
                     continue;
                 }
-                if text.as_ref().len() > MAX_CHUNK_BYTES {
+                if text.len() > MAX_CHUNK_BYTES {
                     return Err(HcdError::ResourceLimit(format!(
                         "NODE_TOO_LARGE: XML text in {part} exceeds {MAX_CHUNK_BYTES} bytes"
                     )));

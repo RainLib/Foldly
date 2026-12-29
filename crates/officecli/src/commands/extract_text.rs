@@ -10,6 +10,22 @@ pub struct ExtractTextCommand {
     /// Include offset→path mapping
     #[arg(long)]
     pub with_offsets: bool,
+
+    /// Add estimated 1-based DOCX pages, bookmark starts and image occurrences (JSON).
+    #[arg(long, requires = "with_offsets")]
+    pub with_pages: bool,
+
+    /// List original PNG/JPEG media and drawing positions in DOCX (JSON).
+    #[arg(long)]
+    pub with_images: bool,
+
+    /// Export each original image once, returning paths relative to this directory.
+    #[arg(long, requires = "with_images")]
+    pub image_output_dir: Option<std::path::PathBuf>,
+
+    /// Export only matching media names or legacy image aliases (repeatable).
+    #[arg(long, requires = "image_output_dir")]
+    pub image_name: Vec<String>,
 }
 
 pub fn handle_extract_text(
@@ -17,6 +33,43 @@ pub fn handle_extract_text(
     format: OutputFormat,
 ) -> Result<String, HandlerError> {
     let handler = crate::open_handler(&cmd.file, false)?;
+
+    extract_from_handler(handler.as_ref(), cmd, format)
+}
+
+pub(crate) fn extract_from_handler(
+    handler: &dyn handler_common::DocumentHandler,
+    cmd: ExtractTextCommand,
+    format: OutputFormat,
+) -> Result<String, HandlerError> {
+    if cmd.with_images {
+        if !matches!(format, OutputFormat::Json) {
+            return Err(HandlerError::InvalidArgument(
+                "--with-images requires --json".into(),
+            ));
+        }
+        return Ok(super::json_data_envelope(
+            handler.extract_text_with_images(
+                cmd.with_offsets,
+                cmd.with_pages,
+                cmd.image_output_dir.as_deref(),
+                &cmd.image_name,
+            )?,
+            true,
+        ));
+    }
+
+    if cmd.with_pages {
+        if !matches!(format, OutputFormat::Json) {
+            return Err(HandlerError::InvalidArgument(
+                "--with-pages requires --json".into(),
+            ));
+        }
+        return Ok(super::json_data_envelope(
+            handler.extract_text_with_pages()?,
+            true,
+        ));
+    }
 
     if cmd.with_offsets {
         let map = handler.extract_text_with_offsets()?;

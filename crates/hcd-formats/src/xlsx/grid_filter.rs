@@ -74,7 +74,7 @@ fn check_original_sheet(
                     Event::Empty(ref tag)
                         if inside_filter && local_name(tag.name().as_ref()) == "extLst" => {}
                     Event::Text(ref text)
-                        if inside_filter && text.as_ref().iter().all(u8::is_ascii_whitespace) => {}
+                        if inside_filter && text.iter().all(u8::is_ascii_whitespace) => {}
                     _ if inside_filter => return Ok((true, existing)),
                     Event::Start(ref tag) | Event::Empty(ref tag)
                         if matches!(

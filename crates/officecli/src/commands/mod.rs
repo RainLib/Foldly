@@ -421,6 +421,7 @@ pub use batch::handle_batch;
 pub use convert::handle_convert;
 pub use create::handle_create;
 pub use dump::handle_dump;
+pub(crate) use extract_text::extract_from_handler;
 pub use extract_text::handle_extract_text;
 pub use get::handle_get;
 pub use help::handle_help;

@@ -14,3 +14,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 time = { workspace = true }
+# Use bundled fonts so the same DOCX paginates consistently on all workers.
+rdocx = { version = "=0.18.0", default-features = false }
+rdocx-layout = "=0.18.0"
+zip = { workspace = true }
+
+imagesize = { version = "0.14", default-features = false, features = ["jpeg", "png"] }
+tempfile = { workspace = true }
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }

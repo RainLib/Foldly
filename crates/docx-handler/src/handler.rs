@@ -43,6 +43,7 @@ fn hyperlink_target(properties: &HashMap<String, String>) -> Option<&str> {
 pub struct WordHandler {
     package: RefCell<OxmlPackage>,
     editable: bool,
+    layout_cache: Option<crate::pagination::LayoutCache>,
 }
 
 #[derive(Clone)]
@@ -61,11 +62,16 @@ pub struct SetRangeBatchItem {
 
 impl WordHandler {
     pub fn open(path: &str, editable: bool) -> Result<Self, HandlerError> {
-        let package = OxmlPackage::open(path, editable)
-            .map_err(|e| HandlerError::OpenError(e.to_string()))?;
+        let package = if editable {
+            OxmlPackage::open(path, true)
+        } else {
+            OxmlPackage::open_deferred(path, |part| part.starts_with("word/media/"))
+        }
+        .map_err(|e| HandlerError::OpenError(e.to_string()))?;
         Ok(Self {
             package: RefCell::new(package),
             editable,
+            layout_cache: (!editable).then(crate::pagination::LayoutCache::new),
         })
     }
 
@@ -2033,6 +2039,31 @@ impl DocumentHandler for WordHandler {
             .save()
             .map_err(|e| HandlerError::SaveError(e.to_string()))?;
         Ok(())
+    }
+
+    fn extract_text_with_images(
+        &self,
+        offsets: bool,
+        pages: bool,
+        output_dir: Option<&std::path::Path>,
+        names: &[String],
+    ) -> Result<serde_json::Value, HandlerError> {
+        let map = (offsets || pages)
+            .then(|| self.extract_text_with_offsets())
+            .transpose()?;
+        crate::pagination::extract_images(
+            &self.package.borrow(),
+            map,
+            pages,
+            output_dir,
+            names,
+            self.layout_cache.as_ref(),
+        )
+    }
+
+    fn extract_text_with_pages(&self) -> Result<serde_json::Value, HandlerError> {
+        let map = self.extract_text_with_offsets()?;
+        crate::pagination::paginate(&self.package.borrow(), map, self.layout_cache.as_ref())
     }
 
     fn extract_text_with_offsets(&self) -> Result<TextOffsetMap, HandlerError> {

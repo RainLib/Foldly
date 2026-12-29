@@ -9635,9 +9635,7 @@ fn verify_grid_shift_source(
                                 ));
                             }
                         }
-                        Event::Text(ref text)
-                            if in_other_sheet_formula && text.as_ref().contains(&b'!') =>
-                        {
+                        Event::Text(ref text) if in_other_sheet_formula && text.contains(&b'!') => {
                             return Err(PackageError::ReadPartError(
                                 "grid shift cannot update a cross-sheet formula".to_string(),
                             ));
